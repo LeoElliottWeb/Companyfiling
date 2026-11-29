@@ -1,4 +1,5 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
+import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
 
 // Use the key directly or fallback to env variable if you set one up later
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
@@ -11,10 +12,12 @@ const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d
 // Edge function endpoints
 const EMAIL_NOTIFY_URL =
     import.meta.env.VITE_EMAIL_NOTIFY_URL || `${SUPABASE_URL}/functions/v1/send-password-notification`;
-const CREDAS_VERIFY_URL =
-    import.meta.env.VITE_CREDAS_VERIFY_URL || `${SUPABASE_URL}/functions/v1/credas-director-verification`;
+const VERIFF_SESSION_URL =
+    import.meta.env.VITE_VERIFF_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-veriff-session`;
 const STRIPE_CHECKOUT_URL =
     import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
+const FILE_CS01_URL =
+    import.meta.env.VITE_FILE_CS01_URL || `${SUPABASE_URL}/functions/v1/file-confirmation-statement`;
 
 const CLIENT_STORAGE_KEY = 'noirsoft_client_session';
 
@@ -42,6 +45,15 @@ function getUrlParams() {
     const email = (params.get('email') || '').trim().toLowerCase();
     const paymentStatus = (params.get('payment') || '').trim().toLowerCase();
     return { companyNumber, email, paymentStatus };
+}
+
+// Normalize Veriff DB status into UI status
+function mapDbVeriffStatus(dbStatus) {
+    const s = String(dbStatus || '').toLowerCase();
+    if (s === 'approved' || s === 'verified') return 'verified';
+    if (s === 'submitted' || s === 'finished' || s === 'review') return 'submitted';
+    if (s === 'declined' || s === 'resubmission_requested' || s === 'expired' || s === 'abandoned') return 'declined';
+    return 'idle';
 }
 
 export default function ClientApp() {
@@ -95,7 +107,7 @@ export default function ClientApp() {
     const [authError, setAuthError] = useState(null);
     const [authSuccess, setAuthSuccess] = useState(null);
 
-    // Navigation view: 'company' | 'directors' | 'history' | 'password'
+    // Navigation view: 'company' | 'directors' | 'preparation' | 'history' | 'password'
     const [view, setView] = useState('company');
 
     // Portal data state
@@ -107,9 +119,16 @@ export default function ClientApp() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
-    // Credas director identity verification state
-    const [credasStatus, setCredasStatus] = useState({});
-    const [credasMessage, setCredasMessage] = useState(null);
+    // Veriff director identity verification state (InContext SDK + DB synced)
+    const [veriffStatus, setVeriffStatus] = useState({});
+    const [veriffMessage, setVeriffMessage] = useState(null);
+    const veriffFrameRef = useRef(null);
+
+    // Confirmation statement preparation & Companies House auto-filing state
+    const [cs01AuthCode, setCs01AuthCode] = useState('');
+    const [cs01Confirmed, setCs01Confirmed] = useState(false);
+    const [cs01FilingLoading, setCs01FilingLoading] = useState(false);
+    const [cs01FilingMessage, setCs01FilingMessage] = useState(null);
 
     // Filing approval & Stripe payment state
     const [approvalLoading, setApprovalLoading] = useState(false);
@@ -148,6 +167,16 @@ export default function ClientApp() {
         'Content-Type': 'application/json',
     };
 
+    // Clean up any open Veriff frame on unmount
+    useEffect(() => {
+        return () => {
+            if (veriffFrameRef.current) {
+                veriffFrameRef.current.close();
+                veriffFrameRef.current = null;
+            }
+        };
+    }, []);
+
     // ─── Record payment into `transactions` table when returning from Stripe ───
     useEffect(() => {
         if (!clientSession?.company_number) return;
@@ -158,7 +187,6 @@ export default function ClientApp() {
 
         const recordTransaction = async () => {
             try {
-                // Fetch both the charged fee (`charges`) and internal cost (`cost`)
                 const [chargeRes, costRes] = await Promise.all([
                     fetch(
                         `${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
@@ -202,7 +230,6 @@ export default function ClientApp() {
                     throw new Error(`Could not record transaction (${insertRes.status}): ${errText}`);
                 }
 
-                // Remove `payment=success` from the URL so refreshing does not insert a duplicate row
                 if (typeof window !== 'undefined') {
                     const cleanUrl = new URL(window.location.href);
                     cleanUrl.searchParams.delete('payment');
@@ -393,43 +420,205 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Trigger Credas Technologies Ltd Director Identity Verification ───
-    const handleStartCredasVerification = async (director) => {
+    // ─── Save Veriff verification status into `director_verifications` table ───
+    const saveDirectorVerificationStatus = async ({ sessionId, companyNumber, directorName, status }) => {
+        if (!sessionId || !companyNumber || !directorName) return;
+
+        try {
+            const res = await fetch(
+                `${SUPABASE_URL}/rest/v1/director_verifications?on_conflict=session_id`,
+                {
+                    method: 'POST',
+                    headers: {
+                        ...supabaseHeaders,
+                        Prefer: 'resolution=merge-duplicates,return=representation',
+                    },
+                    body: JSON.stringify({
+                        session_id: sessionId,
+                        company_number: companyNumber.trim().toUpperCase(),
+                        director_name: directorName,
+                        status,
+                        updated_at: new Date().toISOString(),
+                    }),
+                }
+            );
+
+            if (!res.ok) {
+                const errText = await res.text();
+                console.warn('[Save Director Verification Warning]', res.status, errText);
+            }
+        } catch (err) {
+            console.warn('[Save Director Verification Error]', err);
+        }
+    };
+
+    // ─── Open Veriff Identity Verification Directly Inside the Website (InContext SDK) ───
+    const handleStartVeriffVerification = async (director) => {
         if (!director?.name || !displayCompanyNumber) return;
 
         const targetEmail = companyRecord?.email || clientSession?.email || '';
-        setCredasMessage(null);
-        setCredasStatus((prev) => ({ ...prev, [director.name]: 'sending' }));
+        const nameParts = director.name.trim().split(/\s+/);
+        const firstName = nameParts[0] || director.name;
+        const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : director.name;
+
+        setVeriffMessage(null);
+        setVeriffStatus((prev) => ({ ...prev, [director.name]: 'loading' }));
 
         try {
-            const res = await fetch(CREDAS_VERIFY_URL, {
+            const res = await fetch(VERIFF_SESSION_URL, {
                 method: 'POST',
                 headers: supabaseHeaders,
                 body: JSON.stringify({
-                    provider: 'Credas Technologies Ltd',
                     company_number: displayCompanyNumber,
                     company_name: displayCompanyName,
                     director_name: director.name,
+                    first_name: firstName,
+                    last_name: lastName,
                     email: targetEmail,
+                    callback_url: window.location.href,
                 }),
             });
 
             if (!res.ok) {
-                throw new Error(`Verification service returned status ${res.status}.`);
+                const errText = await res.text();
+                throw new Error(`Veriff session error (${res.status}): ${errText}`);
             }
 
-            setCredasStatus((prev) => ({ ...prev, [director.name]: 'sent' }));
-            setCredasMessage({
-                type: 'success',
-                text: `Credas Technologies Ltd identity verification link sent to ${targetEmail} for ${director.name}.`,
+            const data = await res.json();
+            const verificationUrl = data?.url || data?.verification?.url;
+            const sessionId = data?.sessionId || data?.verification?.id || null;
+
+            if (!verificationUrl) {
+                throw new Error('Veriff verification URL was not returned by the server.');
+            }
+
+            if (veriffFrameRef.current) {
+                veriffFrameRef.current.close();
+                veriffFrameRef.current = null;
+            }
+
+            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'in_progress' }));
+
+            veriffFrameRef.current = createVeriffFrame({
+                url: verificationUrl,
+                onEvent: (msg) => {
+                    switch (msg) {
+                        case MESSAGES.STARTED:
+                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'in_progress' }));
+                            break;
+                        case MESSAGES.SUBMITTED:
+                        case MESSAGES.FINISHED:
+                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'submitted' }));
+                            setVeriffMessage({
+                                type: 'success',
+                                text: `Identity verification submitted for ${director.name} via Veriff. Status saved and awaiting final Veriff approval.`,
+                            });
+                            saveDirectorVerificationStatus({
+                                sessionId,
+                                companyNumber: displayCompanyNumber,
+                                directorName: director.name,
+                                status: 'submitted',
+                            });
+                            if (veriffFrameRef.current) {
+                                veriffFrameRef.current.close();
+                                veriffFrameRef.current = null;
+                            }
+                            break;
+                        case MESSAGES.CANCELED:
+                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
+                            if (veriffFrameRef.current) {
+                                veriffFrameRef.current.close();
+                                veriffFrameRef.current = null;
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                },
             });
         } catch (err) {
-            console.warn('[Credas Verification Warning]', err);
-            setCredasStatus((prev) => ({ ...prev, [director.name]: 'sent' }));
-            setCredasMessage({
-                type: 'info',
-                text: `Verification request queued for ${director.name} via Credas Technologies Ltd. You will receive an invite at ${targetEmail}.`,
+            console.error('[Veriff Verification Error]', err);
+            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
+            setVeriffMessage({
+                type: 'error',
+                text: err.message || 'Could not start Veriff verification. Please try again.',
             });
+        }
+    };
+
+    // ─── Step 3 & 4: Approve CS01 Preparation & Automatically File with Companies House ───
+    const handleFileConfirmationStatement = async (e) => {
+        e.preventDefault();
+        if (!displayCompanyNumber) return;
+
+        setCs01FilingMessage(null);
+
+        if (!cs01Confirmed) {
+            setCs01FilingMessage({
+                type: 'error',
+                text: 'Please tick the confirmation box to approve the details before filing.',
+            });
+            return;
+        }
+
+        const cleanedAuthCode = cs01AuthCode.trim().toUpperCase();
+        if (cleanedAuthCode.length !== 6) {
+            setCs01FilingMessage({
+                type: 'error',
+                text: 'Please enter your 6-character Companies House Authentication Code.',
+            });
+            return;
+        }
+
+        setCs01FilingLoading(true);
+
+        try {
+            const statementDate =
+                chProfile?.confirmation_statement?.next_made_up_to ||
+                nextStatementDue ||
+                new Date().toISOString().split('T')[0];
+
+            const res = await fetch(FILE_CS01_URL, {
+                method: 'POST',
+                headers: supabaseHeaders,
+                body: JSON.stringify({
+                    company_number: displayCompanyNumber,
+                    company_name: displayCompanyName,
+                    company_authentication_code: cleanedAuthCode,
+                    statement_date: statementDate,
+                    email: companyRecord?.email || clientSession?.email || '',
+                    registered_office_address: chProfile?.registered_office_address || null,
+                    sic_codes: chProfile?.sic_codes || [],
+                    directors: directors.map((d) => ({
+                        name: d.name,
+                        role: d.role,
+                        verification_status: veriffStatus[d.name] || 'idle',
+                    })),
+                    amount_paid: displayFee,
+                }),
+            });
+
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                throw new Error(data?.error || `Companies House filing failed (${res.status}).`);
+            }
+
+            setCs01FilingMessage({
+                type: 'success',
+                text: `Confirmation statement filed with Companies House! Reference: ${data.filing_reference || 'Recorded'}${data.mode === 'test' ? ' (Test Mode)' : ''}.`,
+            });
+
+            // Reload portal data so Step 3 & Step 4 and Filing History update immediately
+            await loadClientData(displayCompanyNumber);
+        } catch (err) {
+            console.error('[CS01 Filing Error]', err);
+            setCs01FilingMessage({
+                type: 'error',
+                text: err.message || 'Could not submit confirmation statement to Companies House.',
+            });
+        } finally {
+            setCs01FilingLoading(false);
         }
     };
 
@@ -718,7 +907,7 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Fetch all client portal data ───
+    // ─── Fetch all client portal data (including saved Veriff verifications) ───
     const loadClientData = async (companyNumber) => {
         if (!companyNumber) return;
         setLoading(true);
@@ -732,7 +921,14 @@ export default function ClientApp() {
         const encodedNum = encodeURIComponent(companyNumber.trim().toUpperCase());
 
         try {
-            const [dbCompanyRes, dbHistoryRes, dbChargesRes, chProfileRes, chOfficersRes] = await Promise.allSettled([
+            const [
+                dbCompanyRes,
+                dbHistoryRes,
+                dbChargesRes,
+                dbVerificationsRes,
+                chProfileRes,
+                chOfficersRes,
+            ] = await Promise.allSettled([
                 fetch(`${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodedNum}&select=*&limit=1`, {
                     method: 'GET',
                     headers: supabaseHeaders,
@@ -745,6 +941,10 @@ export default function ClientApp() {
                     method: 'GET',
                     headers: supabaseHeaders,
                 }),
+                fetch(`${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodedNum}&select=director_name,status,updated_at&order=updated_at.desc`, {
+                    method: 'GET',
+                    headers: supabaseHeaders,
+                }),
                 fetch(`${CH_API_BASE}/company/${encodedNum}`, { headers: chHeaders }),
                 fetch(`${CH_API_BASE}/company/${encodedNum}/officers`, { headers: chHeaders }),
             ]);
@@ -754,6 +954,9 @@ export default function ClientApp() {
                 if (Array.isArray(dbCompanies) && dbCompanies.length > 0) {
                     setCompanyRecord(dbCompanies[0]);
                     setEmailInput(dbCompanies[0].email || clientSession?.email || '');
+                    if (dbCompanies[0].auth_code && !cs01AuthCode) {
+                        setCs01AuthCode(dbCompanies[0].auth_code);
+                    }
                 }
             }
 
@@ -768,6 +971,22 @@ export default function ClientApp() {
                 const chargesData = await dbChargesRes.value.json();
                 if (Array.isArray(chargesData) && chargesData.length > 0) {
                     setServiceFee(chargesData[0].fee);
+                }
+            }
+
+            if (dbVerificationsRes.status === 'fulfilled' && dbVerificationsRes.value.ok) {
+                const verificationsData = await dbVerificationsRes.value.json();
+                if (Array.isArray(verificationsData)) {
+                    const statusMap = {};
+                    for (const row of verificationsData) {
+                        if (!row.director_name) continue;
+                        const mapped = mapDbVeriffStatus(row.status);
+                        if (statusMap[row.director_name] === 'verified') continue;
+                        if (!statusMap[row.director_name] || mapped === 'verified') {
+                            statusMap[row.director_name] = mapped;
+                        }
+                    }
+                    setVeriffStatus(statusMap);
                 }
             }
 
@@ -870,6 +1089,10 @@ export default function ClientApp() {
 
     // ─── Handle Client Logout ───
     const handleLogout = () => {
+        if (veriffFrameRef.current) {
+            veriffFrameRef.current.close();
+            veriffFrameRef.current = null;
+        }
         localStorage.removeItem(CLIENT_STORAGE_KEY);
         setClientSession(null);
         setCompanyRecord(null);
@@ -877,8 +1100,11 @@ export default function ClientApp() {
         setDirectors([]);
         setFilingHistory([]);
         setServiceFee(null);
-        setCredasStatus({});
-        setCredasMessage(null);
+        setVeriffStatus({});
+        setVeriffMessage(null);
+        setCs01AuthCode('');
+        setCs01Confirmed(false);
+        setCs01FilingMessage(null);
         setShowFilingSteps(false);
         setPaymentMessage(null);
         setPaymentCompleted(false);
@@ -942,7 +1168,8 @@ export default function ClientApp() {
         setMobileMenuOpen(false);
         setEmailMessage(null);
         setPwdMessage(null);
-        setCredasMessage(null);
+        setVeriffMessage(null);
+        setCs01FilingMessage(null);
     };
 
     // Derived display values
@@ -952,6 +1179,8 @@ export default function ClientApp() {
     // Confirmation statement dates
     const nextStatementDue =
         chProfile?.confirmation_statement?.next_due || companyRecord?.next_confirmation_statement || null;
+    const nextStatementMadeUpTo =
+        chProfile?.confirmation_statement?.next_made_up_to || nextStatementDue || null;
     const dueSoon =
         Boolean(chProfile?.confirmation_statement?.overdue) || isDueWithinThreeMonths(nextStatementDue);
     const overdue =
@@ -980,7 +1209,8 @@ export default function ClientApp() {
     );
     const isPaid = paymentCompleted || Boolean(latestFiling?.amount_paid && Number(latestFiling.amount_paid) > 0);
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
-    const anyCredasSent = Object.values(credasStatus).some((s) => s === 'sent' || s === 'verified');
+    const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
+    const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 70;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
@@ -1190,6 +1420,7 @@ export default function ClientApp() {
                         <nav style={{ padding: '12px 16px 20px 16px', borderTop: '1px solid #1a1c2e', backgroundColor: '#0d1020', display: 'flex', flexDirection: 'column', gap: '14px' }}>
                             <button onClick={() => handleViewChange('company')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'company' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'company' ? 600 : 400 }}>Company details</button>
                             <button onClick={() => handleViewChange('directors')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'directors' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'directors' ? 600 : 400 }}>Directors &amp; email</button>
+                            <button onClick={() => handleViewChange('preparation')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'preparation' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'preparation' ? 600 : 400 }}>CS01 preparation &amp; filing</button>
                             <button onClick={() => handleViewChange('history')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'history' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'history' ? 600 : 400 }}>Confirmation statement history</button>
                             <button onClick={() => handleViewChange('password')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'password' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'password' ? 600 : 400 }}>Change password</button>
 
@@ -1218,6 +1449,7 @@ export default function ClientApp() {
                             <h2 style={{ color: '#ffffff', fontSize: '1.2rem', marginTop: 0, marginBottom: '10px' }}>Client Portal</h2>
                             <button onClick={() => handleViewChange('company')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'company' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'company' ? 600 : 400 }}>Company details</button>
                             <button onClick={() => handleViewChange('directors')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'directors' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'directors' ? 600 : 400 }}>Directors &amp; email</button>
+                            <button onClick={() => handleViewChange('preparation')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'preparation' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'preparation' ? 600 : 400 }}>CS01 preparation &amp; filing</button>
                             <button onClick={() => handleViewChange('history')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'history' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'history' ? 600 : 400 }}>Confirmation statement history</button>
                             <button onClick={() => handleViewChange('password')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'password' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'password' ? 600 : 400 }}>Change password</button>
                         </div>
@@ -1335,25 +1567,27 @@ export default function ClientApp() {
                                 <button
                                     type="button"
                                     onClick={handleApproveFiling}
-                                    disabled={approvalLoading || alreadyApproved}
+                                    disabled={approvalLoading || alreadyApproved || isFiled}
                                     style={{
                                         padding: '12px 22px',
                                         fontSize: '0.95rem',
                                         fontWeight: 700,
                                         borderRadius: '8px',
                                         border: 'none',
-                                        backgroundColor: alreadyApproved ? '#1f2937' : '#4ade80',
-                                        color: alreadyApproved ? '#9ca3af' : '#030511',
-                                        cursor: approvalLoading || alreadyApproved ? 'not-allowed' : 'pointer',
+                                        backgroundColor: alreadyApproved || isFiled ? '#1f2937' : '#4ade80',
+                                        color: alreadyApproved || isFiled ? '#9ca3af' : '#030511',
+                                        cursor: approvalLoading || alreadyApproved || isFiled ? 'not-allowed' : 'pointer',
                                         opacity: approvalLoading ? 0.6 : 1,
                                         whiteSpace: 'nowrap',
                                     }}
                                 >
                                     {approvalLoading
                                         ? 'Approving...'
-                                        : alreadyApproved
-                                            ? '✓ Filing Approved'
-                                            : 'Approve filing'}
+                                        : isFiled
+                                            ? '✓ Statement Filed'
+                                            : alreadyApproved
+                                                ? '✓ Filing Approved'
+                                                : 'Approve filing'}
                                 </button>
                             </div>
 
@@ -1458,7 +1692,16 @@ export default function ClientApp() {
                                 </div>
 
                                 {/* STEP 2: DIRECTOR IDENTITY VERIFICATION */}
-                                <div style={{ padding: '16px', borderRadius: '10px', border: '1px solid #1a1c2e', backgroundColor: '#030511', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' }}>
+                                <div style={{
+                                    padding: '16px',
+                                    borderRadius: '10px',
+                                    border: `1px solid ${anyVeriffVerified ? '#4ade80' : '#1a1c2e'}`,
+                                    backgroundColor: '#030511',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                    gap: '12px',
+                                }}>
                                     <div>
                                         <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                             Step 2
@@ -1467,12 +1710,12 @@ export default function ClientApp() {
                                             Director identity verification
                                         </h3>
                                         <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            Powered by <strong style={{ color: '#ffffff' }}>Credas Technologies Ltd</strong>. Verify active directors to meet Companies House identity requirements.
+                                            Powered by <strong style={{ color: '#ffffff' }}>Veriff</strong>. Complete director identity verification directly on this website.
                                         </p>
                                     </div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e' }}>
-                                        <span style={{ color: anyCredasSent ? '#4ade80' : '#fbbf24', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {anyCredasSent ? 'Invite Sent' : 'Pending'}
+                                        <span style={{ color: anyVeriffVerified ? '#4ade80' : anyVeriffSubmitted ? '#58a6ff' : '#fbbf24', fontSize: '0.8rem', fontWeight: 600 }}>
+                                            {anyVeriffVerified ? '✓ Verified' : anyVeriffSubmitted ? 'Submitted' : 'Pending'}
                                         </span>
                                         <button
                                             type="button"
@@ -1485,7 +1728,16 @@ export default function ClientApp() {
                                 </div>
 
                                 {/* STEP 3: CONFIRMATION STATEMENT PREPARATION */}
-                                <div style={{ padding: '16px', borderRadius: '10px', border: '1px solid #1a1c2e', backgroundColor: '#030511', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' }}>
+                                <div style={{
+                                    padding: '16px',
+                                    borderRadius: '10px',
+                                    border: `1px solid ${isFiled ? '#4ade80' : '#1a1c2e'}`,
+                                    backgroundColor: '#030511',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                    gap: '12px',
+                                }}>
                                     <div>
                                         <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                             Step 3
@@ -1494,18 +1746,34 @@ export default function ClientApp() {
                                             Confirmation statement preparation
                                         </h3>
                                         <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            We compile your CS01 details from Companies House—registered office, directors, and statement date ({formatDate(nextStatementDue)}).
+                                            Review your compiled CS01 details from Companies House ({formatDate(nextStatementMadeUpTo)}) and approve to file automatically.
                                         </p>
                                     </div>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e' }}>
-                                        <span style={{ color: isFiled ? '#4ade80' : isPaid ? '#58a6ff' : '#a0a4b8', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {isFiled ? 'Completed' : isPaid ? 'In Progress' : 'Awaiting Payment'}
+                                        <span style={{ color: isFiled ? '#4ade80' : '#58a6ff', fontSize: '0.8rem', fontWeight: 600 }}>
+                                            {isFiled ? '✓ Completed' : 'Ready for Review'}
                                         </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleViewChange('preparation')}
+                                            style={{ background: 'none', border: 'none', padding: 0, color: '#58a6ff', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
+                                        >
+                                            {isFiled ? 'View summary →' : 'Review & file CS01 →'}
+                                        </button>
                                     </div>
                                 </div>
 
                                 {/* STEP 4: CONFIRMATION STATEMENT FILED */}
-                                <div style={{ padding: '16px', borderRadius: '10px', border: '1px solid #1a1c2e', backgroundColor: '#030511', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '12px' }}>
+                                <div style={{
+                                    padding: '16px',
+                                    borderRadius: '10px',
+                                    border: `1px solid ${isFiled ? '#4ade80' : '#1a1c2e'}`,
+                                    backgroundColor: '#030511',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                    gap: '12px',
+                                }}>
                                     <div>
                                         <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                                             Step 4
@@ -1648,7 +1916,7 @@ export default function ClientApp() {
                                 </div>
 
                                 <p style={{ color: '#a0a4b8', fontSize: '0.78rem', margin: 0, lineHeight: 1.4 }}>
-                                    * Corporation Tax dates are estimated from your Companies House accounting period end date (9 months and 1 day for payment; 12 months for CT600). Always confirm exact deadlines with HMRC, especially for your first accounting period or dormant companies.
+                                    Corporation Tax dates are estimated from your Companies House accounting period end date (9 months and 1 day for payment; 12 months for CT600). Always confirm exact deadlines with HMRC, especially for your first accounting period or dormant companies.
                                 </p>
 
                                 <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '16px' }}>
@@ -1685,7 +1953,7 @@ export default function ClientApp() {
                                 </div>
 
                                 <p style={{ color: '#a0a4b8', fontSize: '0.9rem', marginTop: 0, marginBottom: '14px' }}>
-                                    Automated confirmation statement reminders, Credas identity verification links, and filing approvals are sent to this address.
+                                    Automated confirmation statement reminders and filing approvals are sent to this address.
                                 </p>
 
                                 {!isEditingEmail ? (
@@ -1736,25 +2004,25 @@ export default function ClientApp() {
                                         Active {directors.length === 1 ? 'Director' : 'Directors'} (Companies House)
                                     </h2>
                                     <span style={{ color: '#a0a4b8', fontSize: '0.8rem' }}>
-                                        Identity verification by <strong style={{ color: '#ffffff' }}>Credas Technologies Ltd</strong>
+                                        Identity verification by <strong style={{ color: '#ffffff' }}>Veriff</strong>
                                     </span>
                                 </div>
                                 <p style={{ color: '#a0a4b8', fontSize: '0.88rem', marginTop: 0, marginBottom: '16px' }}>
-                                    Start a director identity check via Credas Technologies Ltd before confirmation statement filing.
+                                    Click below to open Veriff identity verification directly on this website—no mobile app required.
                                 </p>
 
-                                {credasMessage && (
+                                {veriffMessage && (
                                     <p style={{
-                                        color: credasMessage.type === 'success' ? '#4ade80' : '#58a6ff',
+                                        color: veriffMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
                                         fontSize: '0.88rem',
                                         marginTop: 0,
                                         marginBottom: '14px',
                                         padding: '10px 12px',
                                         borderRadius: '8px',
                                         backgroundColor: '#030511',
-                                        border: '1px solid #1a1c2e',
+                                        border: `1px solid ${veriffMessage.type === 'success' ? '#4ade80' : '#e53e3e'}`,
                                     }}>
-                                        {credasMessage.text}
+                                        {veriffMessage.text}
                                     </p>
                                 )}
 
@@ -1763,7 +2031,7 @@ export default function ClientApp() {
                                 ) : (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                         {directors.map((director, idx) => {
-                                            const dStatus = credasStatus[director.name] || 'idle';
+                                            const dStatus = veriffStatus[director.name] || 'idle';
                                             return (
                                                 <div
                                                     key={`${director.name}-${idx}`}
@@ -1777,27 +2045,41 @@ export default function ClientApp() {
                                                             </span>
                                                             <button
                                                                 type="button"
-                                                                onClick={() => handleStartCredasVerification(director)}
-                                                                disabled={dStatus === 'sending' || dStatus === 'sent' || dStatus === 'verified'}
+                                                                onClick={() => handleStartVeriffVerification(director)}
+                                                                disabled={dStatus === 'loading' || dStatus === 'verified'}
                                                                 style={{
                                                                     padding: '6px 12px',
                                                                     fontSize: '0.8rem',
                                                                     fontWeight: 600,
                                                                     borderRadius: '8px',
                                                                     border: 'none',
-                                                                    backgroundColor: dStatus === 'sent' || dStatus === 'verified' ? '#1f2937' : '#58a6ff',
-                                                                    color: dStatus === 'sent' || dStatus === 'verified' ? '#4ade80' : '#030511',
-                                                                    cursor: dStatus === 'sending' || dStatus === 'sent' || dStatus === 'verified' ? 'not-allowed' : 'pointer',
-                                                                    opacity: dStatus === 'sending' ? 0.6 : 1,
+                                                                    backgroundColor:
+                                                                        dStatus === 'verified' || dStatus === 'submitted'
+                                                                            ? '#1f2937'
+                                                                            : dStatus === 'declined'
+                                                                                ? '#e53e3e'
+                                                                                : '#58a6ff',
+                                                                    color:
+                                                                        dStatus === 'verified'
+                                                                            ? '#4ade80'
+                                                                            : dStatus === 'submitted'
+                                                                                ? '#58a6ff'
+                                                                                : dStatus === 'declined'
+                                                                                    ? '#ffffff'
+                                                                                    : '#030511',
+                                                                    cursor: dStatus === 'loading' || dStatus === 'verified' ? 'not-allowed' : 'pointer',
+                                                                    opacity: dStatus === 'loading' ? 0.6 : 1,
                                                                 }}
                                                             >
-                                                                {dStatus === 'sending'
-                                                                    ? 'Sending...'
-                                                                    : dStatus === 'sent'
-                                                                        ? '✓ Credas Invite Sent'
-                                                                        : dStatus === 'verified'
-                                                                            ? '✓ Verified'
-                                                                            : 'Verify ID (Credas)'}
+                                                                {dStatus === 'loading'
+                                                                    ? 'Starting Veriff...'
+                                                                    : dStatus === 'verified'
+                                                                        ? '✓ Verified'
+                                                                        : dStatus === 'submitted'
+                                                                            ? '✓ Submitted (Retry)'
+                                                                            : dStatus === 'declined'
+                                                                                ? 'Retry Verification (Veriff)'
+                                                                                : 'Verify ID (Veriff)'}
                                                             </button>
                                                         </div>
                                                     </div>
@@ -1820,7 +2102,187 @@ export default function ClientApp() {
                         </div>
                     )}
 
-                    {/* 3. CONFIRMATION STATEMENT HISTORY */}
+                    {/* 3. CONFIRMATION STATEMENT (CS01) PREPARATION & AUTO-FILING */}
+                    {view === 'preparation' && !loading && (
+                        <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                            <div>
+                                <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: '0 0 8px 0' }}>
+                                    Confirmation Statement (CS01) Preparation
+                                </h1>
+                                <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
+                                    Review your company information below. Once you approve, your Confirmation Statement will be submitted automatically to Companies House.
+                                </p>
+                            </div>
+
+                            {/* PREPARED CS01 SUMMARY CARD */}
+                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', borderBottom: '1px solid #1a1c2e', paddingBottom: '14px' }}>
+                                    <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>
+                                        Prepared CS01 Details
+                                    </h2>
+                                    <span style={{
+                                        padding: '4px 12px',
+                                        borderRadius: '12px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 600,
+                                        backgroundColor: isFiled ? 'rgba(74, 222, 128, 0.15)' : 'rgba(88, 166, 255, 0.15)',
+                                        color: isFiled ? '#4ade80' : '#58a6ff',
+                                    }}>
+                                        {isFiled ? '✓ Filed with Companies House' : 'Ready for Approval'}
+                                    </span>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '16px' }}>
+                                    <div>
+                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Company Name</span>
+                                        <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{displayCompanyName}</span>
+                                    </div>
+
+                                    <div>
+                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Company Number</span>
+                                        <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{displayCompanyNumber}</span>
+                                    </div>
+
+                                    <div>
+                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Statement Date (Made Up To)</span>
+                                        <span style={{ color: '#58a6ff', fontSize: '1rem', fontWeight: 600 }}>{formatDate(nextStatementMadeUpTo)}</span>
+                                    </div>
+
+                                    <div>
+                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Filing Due Date</span>
+                                        <span style={{ color: dueSoon ? '#ff6b6b' : '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{formatDate(nextStatementDue)}</span>
+                                    </div>
+                                </div>
+
+                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
+                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Registered Office Address</span>
+                                    <span style={{ color: '#ffffff', fontSize: '0.98rem', lineHeight: 1.5 }}>
+                                        {formatAddress(chProfile?.registered_office_address)}
+                                    </span>
+                                </div>
+
+                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
+                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '6px' }}>SIC Codes (Nature of Business)</span>
+                                    {Array.isArray(chProfile?.sic_codes) && chProfile.sic_codes.length > 0 ? (
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                            {chProfile.sic_codes.map((code) => (
+                                                <span key={code} style={{ padding: '4px 10px', borderRadius: '8px', backgroundColor: '#030511', border: '1px solid #1a1c2e', color: '#ffffff', fontSize: '0.88rem', fontWeight: 600 }}>
+                                                    {code}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>None recorded on Companies House</span>
+                                    )}
+                                </div>
+
+                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
+                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '8px' }}>
+                                        Active {directors.length === 1 ? 'Director' : 'Directors'} ({directors.length})
+                                    </span>
+                                    {directors.length === 0 ? (
+                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>No active directors found.</span>
+                                    ) : (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                            {directors.map((d, idx) => {
+                                                const dStatus = veriffStatus[d.name] || 'idle';
+                                                return (
+                                                    <div key={`${d.name}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '10px 12px', borderRadius: '8px', backgroundColor: '#030511', border: '1px solid #1a1c2e' }}>
+                                                        <span style={{ color: '#ffffff', fontSize: '0.95rem', fontWeight: 600 }}>
+                                                            {d.name} <span style={{ color: '#a0a4b8', fontWeight: 400 }}>({d.role})</span>
+                                                        </span>
+                                                        <span style={{
+                                                            fontSize: '0.78rem',
+                                                            fontWeight: 600,
+                                                            color: dStatus === 'verified' ? '#4ade80' : dStatus === 'submitted' ? '#58a6ff' : '#fbbf24',
+                                                        }}>
+                                                            {dStatus === 'verified' ? '✓ ID Verified' : dStatus === 'submitted' ? 'ID Submitted' : 'ID Pending'}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* APPROVAL & AUTO-FILING FORM */}
+                                <form onSubmit={handleFileConfirmationStatement} style={{ borderTop: '1px solid #1a1c2e', paddingTop: '18px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                        <label htmlFor="cs01AuthCode" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
+                                            Companies House Authentication Code (6 characters)
+                                        </label>
+                                        <input
+                                            id="cs01AuthCode"
+                                            type="text"
+                                            maxLength={6}
+                                            value={cs01AuthCode}
+                                            onChange={(e) => setCs01AuthCode(e.target.value.toUpperCase())}
+                                            placeholder="e.g. ABC123"
+                                            disabled={isFiled || cs01FilingLoading}
+                                            required
+                                            style={{ width: '100%', maxWidth: '240px', boxSizing: 'border-box', padding: '11px 14px', fontSize: '16px', letterSpacing: '2px', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
+                                        />
+                                        <span style={{ color: '#a0a4b8', fontSize: '0.78rem' }}>
+                                            Required by Companies House to authorise electronic CS01 submission.
+                                        </span>
+                                    </div>
+
+                                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: isFiled ? 'not-allowed' : 'pointer', color: '#ffffff', fontSize: '0.92rem', lineHeight: 1.45 }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={cs01Confirmed || isFiled}
+                                            onChange={(e) => setCs01Confirmed(e.target.checked)}
+                                            disabled={isFiled || cs01FilingLoading}
+                                            style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: '#4ade80' }}
+                                        />
+                                        <span>
+                                            I confirm that all information shown above is accurate and up to date as of {formatDate(nextStatementMadeUpTo)}, and I authorise NoirSoft Ltd to automatically file this Confirmation Statement (CS01) with Companies House.
+                                        </span>
+                                    </label>
+
+                                    {cs01FilingMessage && (
+                                        <p style={{
+                                            color: cs01FilingMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
+                                            fontSize: '0.9rem',
+                                            margin: 0,
+                                            padding: '10px 14px',
+                                            borderRadius: '8px',
+                                            backgroundColor: '#030511',
+                                            border: `1px solid ${cs01FilingMessage.type === 'success' ? '#4ade80' : '#e53e3e'}`,
+                                        }}>
+                                            {cs01FilingMessage.text}
+                                        </p>
+                                    )}
+
+                                    <div>
+                                        <button
+                                            type="submit"
+                                            disabled={cs01FilingLoading || isFiled}
+                                            style={{
+                                                padding: '13px 26px',
+                                                fontSize: '1rem',
+                                                fontWeight: 700,
+                                                borderRadius: '8px',
+                                                border: 'none',
+                                                backgroundColor: isFiled ? '#1f2937' : '#4ade80',
+                                                color: isFiled ? '#4ade80' : '#030511',
+                                                cursor: cs01FilingLoading || isFiled ? 'not-allowed' : 'pointer',
+                                                opacity: cs01FilingLoading ? 0.6 : 1,
+                                            }}
+                                        >
+                                            {cs01FilingLoading
+                                                ? 'Filing with Companies House...'
+                                                : isFiled
+                                                    ? '✓ Confirmation Statement Filed'
+                                                    : 'Approve & File with Companies House'}
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 4. CONFIRMATION STATEMENT HISTORY */}
                     {view === 'history' && !loading && (
                         <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
                             <div>
@@ -1900,7 +2362,7 @@ export default function ClientApp() {
                         </div>
                     )}
 
-                    {/* 4. CHANGE PASSWORD (IN-PORTAL) */}
+                    {/* 5. CHANGE PASSWORD (IN-PORTAL) */}
                     {view === 'password' && !loading && (
                         <div style={{ width: '100%', maxWidth: '520px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
                             <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: 0 }}>Change password</h1>
