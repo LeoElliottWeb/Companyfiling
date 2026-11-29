@@ -6,8 +6,8 @@
   <title>companyfiling.online — UK Confirmation Statement (CS01) Filing &amp; Automated Reminders</title>
   <meta name="description" content="Effortless UK Company Confirmation Statement (CS01) filing and automated Companies House deadline reminders from £59/year. Save up to 70% vs. accountants and approve in under 2 minutes." />
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/jpeg" href="logo.jpeg" />
+  <!-- Inline SVG Favicon -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 92'%3E%3Crect width='120' height='92' rx='18' fill='%23f5f7f8'/%3E%3Cpath d='M21 15h8v15h-8z' fill='%231d4ed8'/%3E%3Cpath d='M9 43L34 20l21 19-4.5 5L34 29 13.5 48z' fill='%231d4ed8'/%3E%3Cpath d='M34 32l12 11v7H34z' fill='%2314b8a6'/%3E%3Cpath d='M17 40h7v30h10V52h13v22h-7V59h-1v18H17z' fill='%231e40af'/%3E%3Cpath d='M55 18h34l16 16v43H62v-7h36V37H86V25H62v42h-7z' fill='%230284c7'/%3E%3Cpath d='M89 18v16h16z' fill='%2314b8a6'/%3E%3Cpath d='M45 77l31-28-6-6 18-3-3 18-6-6-30 29z' fill='%231d4ed8'/%3E%3C/svg%3E" />
 
   <!-- Google Fonts: Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -52,12 +52,33 @@
     <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3.5 sm:px-6 lg:px-8">
       <!-- Brand Logo -->
       <a href="#top" class="flex items-center gap-3 group focus:outline-none">
-        <div class="flex h-12 w-16 sm:h-14 sm:w-20 items-center justify-center overflow-hidden rounded-xl bg-[#f5f7f8] shadow-lg shadow-emerald-500/20 ring-1 ring-white/20 transition-transform duration-300 group-hover:scale-105">
-          <img
-            src="logo.jpeg"
-            alt="companyfiling.online logo"
-            class="h-full w-full object-contain scale-[1.9]"
-          />
+        <div class="flex h-11 w-14 sm:h-12 sm:w-16 items-center justify-center rounded-xl bg-[#f5f7f8] p-1.5 shadow-lg shadow-emerald-500/20 ring-1 ring-white/20 transition-transform duration-300 group-hover:scale-105">
+          <svg viewBox="0 0 120 92" class="h-full w-full" role="img" aria-label="companyfiling.online logo">
+            <defs>
+              <linearGradient id="nav-doc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#0284c7" />
+                <stop offset="100%" stop-color="#14b8a6" />
+              </linearGradient>
+              <linearGradient id="nav-house-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#1e3a8a" />
+                <stop offset="100%" stop-color="#2563eb" />
+              </linearGradient>
+            </defs>
+            <!-- Chimney -->
+            <rect x="21" y="14" width="8" height="16" fill="#1d4ed8" />
+            <!-- Roof -->
+            <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="url(#nav-house-grad)" />
+            <!-- Inner Gable Accent -->
+            <path d="M34 32l12 11v7H34z" fill="#14b8a6" />
+            <!-- House Walls -->
+            <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="url(#nav-house-grad)" />
+            <!-- Document Outline -->
+            <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="url(#nav-doc-grad)" />
+            <!-- Document Folded Corner -->
+            <path d="M89 18v16h16z" fill="#14b8a6" />
+            <!-- Upward Filing Arrow -->
+            <path d="M45 78l31.5-28.5-6-6 18.5-3-3 18.5-6-6-30.5 29.5z" fill="#1d4ed8" />
+          </svg>
         </div>
         <span class="text-lg sm:text-xl font-bold tracking-tight text-white">
           companyfiling<span class="text-emerald-400">.online</span>
@@ -1065,12 +1086,16 @@
     <div class="mx-auto flex max-w-7xl flex-col items-center justify-between gap-6 px-4 sm:flex-row sm:px-6 lg:px-8">
       <!-- Footer Brand & Copyright -->
       <div class="flex flex-wrap items-center justify-center gap-3">
-        <div class="flex h-10 w-14 items-center justify-center overflow-hidden rounded-lg bg-[#f5f7f8] ring-1 ring-white/20">
-          <img
-            src="logo.jpeg"
-            alt="companyfiling.online logo"
-            class="h-full w-full object-contain scale-[1.9]"
-          />
+        <div class="flex h-9 w-12 items-center justify-center rounded-lg bg-[#f5f7f8] p-1 ring-1 ring-white/20">
+          <svg viewBox="0 0 120 92" class="h-full w-full" role="img" aria-label="companyfiling.online logo">
+            <rect x="21" y="14" width="8" height="16" fill="#1d4ed8" />
+            <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="#1e40af" />
+            <path d="M34 32l12 11v7H34z" fill="#14b8a6" />
+            <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="#1e40af" />
+            <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="#0284c7" />
+            <path d="M89 18v16h16z" fill="#14b8a6" />
+            <path d="M45 78l31.5-28.5-6-6 18.5-3-3 18.5-6-6-30.5 29.5z" fill="#1d4ed8" />
+          </svg>
         </div>
         <span class="text-sm font-bold text-white">companyfiling<span class="text-emerald-400">.online</span></span>
         <span class="text-xs text-zinc-500 ml-1">&copy; <span id="footer-year">2026</span> companyfiling.online. All rights reserved.</span>
