@@ -5,6 +5,10 @@ import homeGif from './home.gif';
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
 const SUPABASE_URL = 'https://xptlootjhzsunvsqqkro.supabase.co';
 
+// Supabase table and column configuration
+const COMPANIES_TABLE = 'companies_current';
+const COMPANY_EMAIL_COLUMN = 'email';
+
 // Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
 const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
 const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d8602205fd58';
@@ -66,6 +70,10 @@ export default function RadioStation() {
     const [totalCount, setTotalCount] = useState(0);
     const itemsPerPage = 100;
 
+    // CSV Export state
+    const [exporting, setExporting] = useState(false);
+    const [exportMessage, setExportMessage] = useState(null);
+
     // Manage Charges state (from `charges` table)
     const [charges, setCharges] = useState([]);
     const [chargesLoading, setChargesLoading] = useState(false);
@@ -94,6 +102,136 @@ export default function RadioStation() {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'application/json',
+    };
+
+    // ─── Helper: Build Supabase companies_current query URL ───
+    const buildCompaniesQueryUrl = (dueSoonOnly, limit, offset) => {
+        if (!dueSoonOnly) {
+            return `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?select=*&order=id.desc&limit=${limit}&offset=${offset}`;
+        }
+
+        const today = new Date();
+        const threeMonthsFromNow = new Date();
+        threeMonthsFromNow.setMonth(today.getMonth() + 3);
+
+        const formatISODate = (d) => {
+            const year = d.getFullYear();
+            const month = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        };
+
+        const todayStr = formatISODate(today);
+        const threeMonthsStr = formatISODate(threeMonthsFromNow);
+
+        return (
+            `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?select=*` +
+            `&next_confirmation_statement=gte.${todayStr}` +
+            `&next_confirmation_statement=lte.${threeMonthsStr}` +
+            `&${COMPANY_EMAIL_COLUMN}=not.is.null` +
+            `&${COMPANY_EMAIL_COLUMN}=neq.` +
+            `&order=next_confirmation_statement.asc` +
+            `&limit=${limit}&offset=${offset}`
+        );
+    };
+
+    // ─── Export companies to CSV with Folder/File Picker ───
+    const handleExportCSV = async (dueSoonOnly = false) => {
+        setExporting(true);
+        setExportMessage(null);
+        setError(null);
+
+        try {
+            // 1. Fetch ALL matching records in batches of 1000
+            const batchSize = 1000;
+            let offset = 0;
+            let allRows = [];
+
+            while (true) {
+                const url = buildCompaniesQueryUrl(dueSoonOnly, batchSize, offset);
+                const res = await fetch(url, {
+                    method: 'GET',
+                    headers: supabaseHeaders,
+                });
+
+                if (!res.ok) {
+                    const errorText = await res.text();
+                    throw new Error(`Supabase Export Error (${res.status}): ${errorText}`);
+                }
+
+                const batch = await res.json();
+                if (!Array.isArray(batch) || batch.length === 0) break;
+
+                allRows = allRows.concat(batch);
+                if (batch.length < batchSize) break;
+                offset += batchSize;
+            }
+
+            if (allRows.length === 0) {
+                setExportMessage('No records found to export.');
+                return;
+            }
+
+            // 2. Build CSV content
+            const headers = Object.keys(allRows[0]);
+            const escapeCSV = (val) => {
+                if (val === null || val === undefined) return '';
+                const str = String(val);
+                if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+                    return `"${str.replace(/"/g, '""')}"`;
+                }
+                return str;
+            };
+
+            const csvLines = [
+                headers.map(escapeCSV).join(','),
+                ...allRows.map((row) => headers.map((h) => escapeCSV(row[h])).join(',')),
+            ];
+            const csvContent = '\uFEFF' + csvLines.join('\r\n'); // UTF-8 BOM for Excel compatibility
+
+            const todayDate = new Date().toISOString().slice(0, 10);
+            const suggestedName = dueSoonOnly
+                ? `confirmation_statements_due_${todayDate}.csv`
+                : `companies_current_${todayDate}.csv`;
+
+            // 3. Let user choose folder & filename via File System Access API (Chrome/Edge/Opera)
+            if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+                const fileHandle = await window.showSaveFilePicker({
+                    suggestedName,
+                    types: [
+                        {
+                            description: 'CSV File',
+                            accept: { 'text/csv': ['.csv'] },
+                        },
+                    ],
+                });
+                const writable = await fileHandle.createWritable();
+                await writable.write(csvContent);
+                await writable.close();
+                setExportMessage(`Exported ${allRows.length.toLocaleString('en-GB')} companies to CSV.`);
+            } else {
+                // Fallback for browsers that do not support showSaveFilePicker (Firefox/Safari/Mobile)
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const blobUrl = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = blobUrl;
+                link.setAttribute('download', suggestedName);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(blobUrl);
+                setExportMessage(`Downloaded ${allRows.length.toLocaleString('en-GB')} companies to CSV.`);
+            }
+        } catch (err) {
+            // Ignore if the user simply clicked Cancel in the folder picker
+            if (err && err.name === 'AbortError') {
+                return;
+            }
+            console.error('[CSV Export Error]', err);
+            setError('Failed to export CSV: ' + (err.message || 'Unknown error'));
+        } finally {
+            setExporting(false);
+        }
     };
 
     // ─── Calculate financial stats directly from `transactions` table ───
@@ -170,7 +308,9 @@ export default function RadioStation() {
         setCompany(null);
         setHasSearched(false);
         setError(null);
+        setExportMessage(null);
         setSupabaseCompanies([]);
+        setTotalCount(0);
         setCharges([]);
         setChargesError(null);
         setChargesSuccess(null);
@@ -182,14 +322,16 @@ export default function RadioStation() {
     };
 
     // ─── Fetch companies from Supabase (Direct API Call) ───
-    const fetchSupabaseCompanies = async (pageNumber = 1) => {
+    const fetchSupabaseCompanies = async (pageNumber = 1, dueSoonOnly = false) => {
         setLoading(true);
         setError(null);
+        setExportMessage(null);
 
         try {
             const offset = (pageNumber - 1) * itemsPerPage;
+            const url = buildCompaniesQueryUrl(dueSoonOnly, itemsPerPage, offset);
 
-            const res = await fetch(`${SUPABASE_URL}/rest/v1/companies?select=*&order=id.desc&limit=${itemsPerPage}&offset=${offset}`, {
+            const res = await fetch(url, {
                 method: 'GET',
                 headers: {
                     ...supabaseHeaders,
@@ -205,7 +347,9 @@ export default function RadioStation() {
             const contentRange = res.headers.get('content-range');
             if (contentRange) {
                 const total = parseInt(contentRange.split('/')[1], 10);
-                setTotalCount(total);
+                setTotalCount(isNaN(total) ? 0 : total);
+            } else {
+                setTotalCount(0);
             }
 
             const data = await res.json();
@@ -687,9 +831,12 @@ export default function RadioStation() {
         setView(newView);
         setSelectedCompany(null);
         setError(null);
+        setExportMessage(null);
         setCompany(null);
         setHasSearched(false);
         setPage(1);
+        setTotalCount(0);
+        setSupabaseCompanies([]);
         setMobileMenuOpen(false);
         setChargesError(null);
         setChargesSuccess(null);
@@ -698,8 +845,10 @@ export default function RadioStation() {
         setCostsSuccess(null);
         setEditingCostId(null);
 
-        if (newView === 'companies' || newView === 'dueSoon') {
-            fetchSupabaseCompanies(1);
+        if (newView === 'companies') {
+            fetchSupabaseCompanies(1, false);
+        } else if (newView === 'dueSoon') {
+            fetchSupabaseCompanies(1, true);
         } else if (newView === 'charges') {
             fetchCharges();
         } else if (newView === 'costs') {
@@ -1026,10 +1175,24 @@ export default function RadioStation() {
                     {view === 'companies' && (
                         <>
                             <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>List of companies</h1>
-                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '24px', maxWidth: '600px' }}>
+                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
                                 Companies stored in the database {totalCount > 0 && `(showing ${(page - 1) * itemsPerPage + 1}-${Math.min(page * itemsPerPage, totalCount)} of ${totalCount})`}.
                             </p>
 
+                            {!selectedCompany && !loading && !error && totalCount > 0 && (
+                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleExportCSV(false)}
+                                        disabled={exporting}
+                                        style={{ padding: '10px 18px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: exporting ? 'not-allowed' : 'pointer', opacity: exporting ? 0.6 : 1 }}
+                                    >
+                                        {exporting ? 'Exporting...' : '⬇ Export to CSV'}
+                                    </button>
+                                </div>
+                            )}
+
+                            {exportMessage && <p style={{ color: '#4ade80', fontSize: '0.9rem', textAlign: 'center', marginTop: 0, marginBottom: '16px' }}>{exportMessage}</p>}
                             {loading && <p style={{ color: '#58a6ff' }}>Loading database records...</p>}
                             {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
 
@@ -1066,7 +1229,7 @@ export default function RadioStation() {
                                     {/* Pagination Controls */}
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingTop: '10px', borderTop: '1px solid #1a1c2e', gap: '8px' }}>
                                         <button
-                                            onClick={() => fetchSupabaseCompanies(page - 1)}
+                                            onClick={() => fetchSupabaseCompanies(page - 1, false)}
                                             disabled={page === 1 || loading}
                                             style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page === 1 ? '#555' : '#58a6ff', cursor: page === 1 ? 'not-allowed' : 'pointer' }}
                                         >
@@ -1074,7 +1237,7 @@ export default function RadioStation() {
                                         </button>
                                         <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
                                         <button
-                                            onClick={() => fetchSupabaseCompanies(page + 1)}
+                                            onClick={() => fetchSupabaseCompanies(page + 1, false)}
                                             disabled={page * itemsPerPage >= totalCount || loading}
                                             style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page * itemsPerPage >= totalCount ? '#555' : '#58a6ff', cursor: page * itemsPerPage >= totalCount ? 'not-allowed' : 'pointer' }}
                                         >
@@ -1104,14 +1267,34 @@ export default function RadioStation() {
                     {view === 'dueSoon' && (
                         <>
                             <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>Confirmation statements due</h1>
-                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '24px', maxWidth: '600px' }}>Companies with confirmation statements due within the next 3 months.</p>
+                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
+                                {!loading && !error && (
+                                    <strong style={{ color: '#ffffff' }}>{totalCount.toLocaleString('en-GB')} </strong>
+                                )}
+                                Companies with confirmation statements due within the next 3 months.
+                            </p>
 
+                            {!selectedCompany && !loading && !error && totalCount > 0 && (
+                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleExportCSV(true)}
+                                        disabled={exporting}
+                                        style={{ padding: '10px 18px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: exporting ? 'not-allowed' : 'pointer', opacity: exporting ? 0.6 : 1 }}
+                                    >
+                                        {exporting ? 'Exporting...' : '⬇ Export to CSV'}
+                                    </button>
+                                </div>
+                            )}
+
+                            {exportMessage && <p style={{ color: '#4ade80', fontSize: '0.9rem', textAlign: 'center', marginTop: 0, marginBottom: '16px' }}>{exportMessage}</p>}
                             {loading && <p style={{ color: '#58a6ff' }}>Loading...</p>}
+                            {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
 
-                            {!selectedCompany && !loading && supabaseCompanies.filter((c) => isDueWithinThreeMonths(c.next_confirmation_statement)).length === 0 ? (
-                                <p style={{ color: '#a0a4b8', textAlign: 'center' }}>No confirmation statements are due within the next 3 months (in the current records).</p>
+                            {!selectedCompany && !loading && !error && supabaseCompanies.length === 0 ? (
+                                <p style={{ color: '#a0a4b8', textAlign: 'center' }}>No companies with an email address have confirmation statements due within the next 3 months.</p>
                             ) : (
-                                !selectedCompany && !loading && (
+                                !selectedCompany && !loading && !error && (
                                     <div style={{ width: '100%', maxWidth: '600px', display: 'flex', flexDirection: 'column' }}>
 
                                         {/* Scrollable List Container */}
@@ -1124,13 +1307,14 @@ export default function RadioStation() {
                                             paddingRight: isMobile ? '4px' : '10px',
                                             marginBottom: '20px'
                                         }}>
-                                            {supabaseCompanies.filter((c) => isDueWithinThreeMonths(c.next_confirmation_statement)).map((c) => (
+                                            {supabaseCompanies.map((c) => (
                                                 <button key={c.id} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
                                                         <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
                                                         <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due {formatDate(c.next_confirmation_statement)}</span>
                                                     </div>
                                                     <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Company No: {c.company_number}</span>
+                                                    <span style={{ color: '#58a6ff', fontSize: '0.85rem', wordBreak: 'break-word' }}>{c[COMPANY_EMAIL_COLUMN]}</span>
                                                 </button>
                                             ))}
                                         </div>
@@ -1138,7 +1322,7 @@ export default function RadioStation() {
                                         {/* Pagination Controls */}
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingTop: '10px', borderTop: '1px solid #1a1c2e', gap: '8px' }}>
                                             <button
-                                                onClick={() => fetchSupabaseCompanies(page - 1)}
+                                                onClick={() => fetchSupabaseCompanies(page - 1, true)}
                                                 disabled={page === 1 || loading}
                                                 style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page === 1 ? '#555' : '#58a6ff', cursor: page === 1 ? 'not-allowed' : 'pointer' }}
                                             >
@@ -1146,7 +1330,7 @@ export default function RadioStation() {
                                             </button>
                                             <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
                                             <button
-                                                onClick={() => fetchSupabaseCompanies(page + 1)}
+                                                onClick={() => fetchSupabaseCompanies(page + 1, true)}
                                                 disabled={page * itemsPerPage >= totalCount || loading}
                                                 style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page * itemsPerPage >= totalCount ? '#555' : '#58a6ff', cursor: page * itemsPerPage >= totalCount ? 'not-allowed' : 'pointer' }}
                                             >
@@ -1162,6 +1346,7 @@ export default function RadioStation() {
                                     <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '16px', wordBreak: 'break-word' }}>{selectedCompany.company_name}</h2>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Company Number: </strong>{selectedCompany.company_number}</p>
+                                        <p style={{ margin: 0, color: '#ffffff', wordBreak: 'break-word' }}><strong style={{ color: '#a0a4b8' }}>Email: </strong>{selectedCompany[COMPANY_EMAIL_COLUMN]}</p>
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Confirmation Statement Due: </strong>{formatDate(selectedCompany.next_confirmation_statement)}</p>
                                         <p style={{ margin: 0, color: '#e53e3e', fontWeight: 600 }}>⚠️ Due within 3 months</p>
                                     </div>
