@@ -125,7 +125,6 @@ export default function ClientApp() {
     const veriffFrameRef = useRef(null);
 
     // Confirmation statement preparation & Companies House auto-filing state
-    const [cs01AuthCode, setCs01AuthCode] = useState('');
     const [cs01Confirmed, setCs01Confirmed] = useState(false);
     const [cs01FilingLoading, setCs01FilingLoading] = useState(false);
     const [cs01FilingMessage, setCs01FilingMessage] = useState(null);
@@ -166,6 +165,48 @@ export default function ClientApp() {
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'application/json',
     };
+
+    // Derived display values
+    const displayCompanyName = chProfile?.company_name || companyRecord?.company_name || 'Your Company';
+    const displayCompanyNumber = companyRecord?.company_number || clientSession?.company_number || '';
+
+    // Confirmation statement dates
+    const nextStatementDue =
+        chProfile?.confirmation_statement?.next_due || companyRecord?.next_confirmation_statement || null;
+    const nextStatementMadeUpTo =
+        chProfile?.confirmation_statement?.next_made_up_to || nextStatementDue || null;
+    const dueSoon =
+        Boolean(chProfile?.confirmation_statement?.overdue) || isDueWithinThreeMonths(nextStatementDue);
+    const overdue =
+        Boolean(chProfile?.confirmation_statement?.overdue) || isOverdue(nextStatementDue);
+
+    // Annual accounts dates (from Companies House)
+    const nextAccountsDue = chProfile?.accounts?.next_due || null;
+    const nextAccountsMadeUpTo = chProfile?.accounts?.next_made_up_to || null;
+    const lastAccountsMadeUpTo = chProfile?.accounts?.last_accounts?.made_up_to || null;
+    const accountsDueSoon =
+        Boolean(chProfile?.accounts?.overdue) || isDueWithinThreeMonths(nextAccountsDue);
+    const accountsOverdue =
+        Boolean(chProfile?.accounts?.overdue) || isOverdue(nextAccountsDue);
+
+    // Estimated Corporation Tax dates (calculated from accounting period end date)
+    const { paymentDue: estCorpTaxPaymentDue, returnDue: estCorpTaxReturnDue } =
+        getEstimatedCorpTaxDates(nextAccountsMadeUpTo);
+    const corpTaxDueSoon = isDueWithinThreeMonths(estCorpTaxPaymentDue);
+    const corpTaxOverdue = isOverdue(estCorpTaxPaymentDue);
+
+    // Filing workflow statuses
+    const latestFiling = filingHistory[0] || null;
+    const latestFilingStatus = (latestFiling?.status || '').toLowerCase();
+    const alreadyApproved = filingHistory.some(
+        (item) => (item.status || '').toLowerCase() === 'approved'
+    );
+    const isPaid = paymentCompleted || Boolean(latestFiling?.amount_paid && Number(latestFiling.amount_paid) > 0);
+    const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
+    const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
+    const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
+    const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 70;
+    const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
     // Clean up any open Veriff frame on unmount
     useEffect(() => {
@@ -289,7 +330,7 @@ export default function ClientApp() {
     }, [clientSession, urlParams.companyNumber, urlParams.email]);
 
     // ─── Helpers ───
-    const formatOfficerName = (name) => {
+    function formatOfficerName(name) {
         if (!name) return '';
         if (name.includes(',')) {
             const [surname, ...rest] = name.split(',');
@@ -301,9 +342,9 @@ export default function ClientApp() {
             return `${firstNames} ${formattedSurname}`.trim();
         }
         return name;
-    };
+    }
 
-    const formatDate = (dateString) => {
+    function formatDate(dateString) {
         if (!dateString) return 'Not available';
         const date = new Date(dateString);
         if (isNaN(date.getTime())) return dateString;
@@ -312,17 +353,17 @@ export default function ClientApp() {
             month: 'long',
             year: 'numeric',
         });
-    };
+    }
 
-    const formatCurrency = (amount) => {
+    function formatCurrency(amount) {
         if (amount === null || amount === undefined || isNaN(Number(amount))) return '—';
         return new Intl.NumberFormat('en-GB', {
             style: 'currency',
             currency: 'GBP',
         }).format(Number(amount));
-    };
+    }
 
-    const formatAddress = (addr) => {
+    function formatAddress(addr) {
         if (!addr) return 'Not available';
         return [
             addr.premises,
@@ -335,9 +376,9 @@ export default function ClientApp() {
         ]
             .filter(Boolean)
             .join(', ');
-    };
+    }
 
-    const isDueWithinThreeMonths = (dateString) => {
+    function isDueWithinThreeMonths(dateString) {
         if (!dateString) return false;
         const dueDate = new Date(dateString);
         if (isNaN(dueDate.getTime())) return false;
@@ -348,9 +389,9 @@ export default function ClientApp() {
         today.setHours(0, 0, 0, 0);
         threeMonthsFromNow.setHours(0, 0, 0, 0);
         return dueDate <= threeMonthsFromNow;
-    };
+    }
 
-    const isOverdue = (dateString) => {
+    function isOverdue(dateString) {
         if (!dateString) return false;
         const dueDate = new Date(dateString);
         if (isNaN(dueDate.getTime())) return false;
@@ -358,9 +399,9 @@ export default function ClientApp() {
         dueDate.setHours(0, 0, 0, 0);
         today.setHours(0, 0, 0, 0);
         return dueDate < today;
-    };
+    }
 
-    const getEstimatedCorpTaxDates = (madeUpToDate) => {
+    function getEstimatedCorpTaxDates(madeUpToDate) {
         if (!madeUpToDate || typeof madeUpToDate !== 'string') {
             return { paymentDue: null, returnDue: null };
         }
@@ -387,14 +428,14 @@ export default function ClientApp() {
             paymentDue: paymentDate.toISOString().split('T')[0],
             returnDue: returnDate.toISOString().split('T')[0],
         };
-    };
+    }
 
-    const formatStatus = (status) => {
+    function formatStatus(status) {
         if (!status) return 'Unknown';
         return status
             .replace(/-/g, ' ')
             .replace(/\b\w/g, (char) => char.toUpperCase());
-    };
+    }
 
     // ─── Send Email Notification (used when changing password from Login page) ───
     const sendPasswordChangeEmail = async (email, companyNumber) => {
@@ -455,6 +496,19 @@ export default function ClientApp() {
     // ─── Open Veriff Identity Verification Directly Inside the Website (InContext SDK) ───
     const handleStartVeriffVerification = async (director) => {
         if (!director?.name || !displayCompanyNumber) return;
+
+        // For Testing comment out
+        /*
+        if (!isPaid) {
+            setVeriffMessage({
+                type: 'error',
+                text: 'Please complete Step 1 payment before starting director identity verification.',
+            });
+            return;
+        }
+        */
+
+        
 
         const targetEmail = companyRecord?.email || clientSession?.email || '';
         const nameParts = director.name.trim().split(/\s+/);
@@ -561,14 +615,20 @@ export default function ClientApp() {
             return;
         }
 
-        const cleanedAuthCode = cs01AuthCode.trim().toUpperCase();
-        if (cleanedAuthCode.length !== 6) {
+        // For Testing comment out
+        /*
+        const allDirectorsVerified =
+            directors.length > 0 &&
+            directors.every((d) => veriffStatus[d.name] === 'verified');
+
+        if (!allDirectorsVerified) {
             setCs01FilingMessage({
                 type: 'error',
-                text: 'Please enter your 6-character Companies House Authentication Code.',
+                text: 'All active directors must complete Veriff identity verification before filing.',
             });
             return;
         }
+        */
 
         setCs01FilingLoading(true);
 
@@ -584,7 +644,6 @@ export default function ClientApp() {
                 body: JSON.stringify({
                     company_number: displayCompanyNumber,
                     company_name: displayCompanyName,
-                    company_authentication_code: cleanedAuthCode,
                     statement_date: statementDate,
                     email: companyRecord?.email || clientSession?.email || '',
                     registered_office_address: chProfile?.registered_office_address || null,
@@ -954,9 +1013,6 @@ export default function ClientApp() {
                 if (Array.isArray(dbCompanies) && dbCompanies.length > 0) {
                     setCompanyRecord(dbCompanies[0]);
                     setEmailInput(dbCompanies[0].email || clientSession?.email || '');
-                    if (dbCompanies[0].auth_code && !cs01AuthCode) {
-                        setCs01AuthCode(dbCompanies[0].auth_code);
-                    }
                 }
             }
 
@@ -1102,7 +1158,6 @@ export default function ClientApp() {
         setServiceFee(null);
         setVeriffStatus({});
         setVeriffMessage(null);
-        setCs01AuthCode('');
         setCs01Confirmed(false);
         setCs01FilingMessage(null);
         setShowFilingSteps(false);
@@ -1171,48 +1226,6 @@ export default function ClientApp() {
         setVeriffMessage(null);
         setCs01FilingMessage(null);
     };
-
-    // Derived display values
-    const displayCompanyName = chProfile?.company_name || companyRecord?.company_name || 'Your Company';
-    const displayCompanyNumber = companyRecord?.company_number || clientSession?.company_number || '';
-
-    // Confirmation statement dates
-    const nextStatementDue =
-        chProfile?.confirmation_statement?.next_due || companyRecord?.next_confirmation_statement || null;
-    const nextStatementMadeUpTo =
-        chProfile?.confirmation_statement?.next_made_up_to || nextStatementDue || null;
-    const dueSoon =
-        Boolean(chProfile?.confirmation_statement?.overdue) || isDueWithinThreeMonths(nextStatementDue);
-    const overdue =
-        Boolean(chProfile?.confirmation_statement?.overdue) || isOverdue(nextStatementDue);
-
-    // Annual accounts dates (from Companies House)
-    const nextAccountsDue = chProfile?.accounts?.next_due || null;
-    const nextAccountsMadeUpTo = chProfile?.accounts?.next_made_up_to || null;
-    const lastAccountsMadeUpTo = chProfile?.accounts?.last_accounts?.made_up_to || null;
-    const accountsDueSoon =
-        Boolean(chProfile?.accounts?.overdue) || isDueWithinThreeMonths(nextAccountsDue);
-    const accountsOverdue =
-        Boolean(chProfile?.accounts?.overdue) || isOverdue(nextAccountsDue);
-
-    // Estimated Corporation Tax dates (calculated from accounting period end date)
-    const { paymentDue: estCorpTaxPaymentDue, returnDue: estCorpTaxReturnDue } =
-        getEstimatedCorpTaxDates(nextAccountsMadeUpTo);
-    const corpTaxDueSoon = isDueWithinThreeMonths(estCorpTaxPaymentDue);
-    const corpTaxOverdue = isOverdue(estCorpTaxPaymentDue);
-
-    // Filing workflow statuses
-    const latestFiling = filingHistory[0] || null;
-    const latestFilingStatus = (latestFiling?.status || '').toLowerCase();
-    const alreadyApproved = filingHistory.some(
-        (item) => (item.status || '').toLowerCase() === 'approved'
-    );
-    const isPaid = paymentCompleted || Boolean(latestFiling?.amount_paid && Number(latestFiling.amount_paid) > 0);
-    const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
-    const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
-    const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
-    const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 70;
-    const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
     // ─── AUTH / LOGIN / FIRST VISIT / PASSWORD RESET SCREEN ───
     if (!clientSession) {
@@ -2207,26 +2220,6 @@ export default function ClientApp() {
 
                                 {/* APPROVAL & AUTO-FILING FORM */}
                                 <form onSubmit={handleFileConfirmationStatement} style={{ borderTop: '1px solid #1a1c2e', paddingTop: '18px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="cs01AuthCode" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                            Companies House Authentication Code (6 characters)
-                                        </label>
-                                        <input
-                                            id="cs01AuthCode"
-                                            type="text"
-                                            maxLength={6}
-                                            value={cs01AuthCode}
-                                            onChange={(e) => setCs01AuthCode(e.target.value.toUpperCase())}
-                                            placeholder="e.g. ABC123"
-                                            disabled={isFiled || cs01FilingLoading}
-                                            required
-                                            style={{ width: '100%', maxWidth: '240px', boxSizing: 'border-box', padding: '11px 14px', fontSize: '16px', letterSpacing: '2px', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
-                                        <span style={{ color: '#a0a4b8', fontSize: '0.78rem' }}>
-                                            Required by Companies House to authorise electronic CS01 submission.
-                                        </span>
-                                    </div>
-
                                     <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: isFiled ? 'not-allowed' : 'pointer', color: '#ffffff', fontSize: '0.92rem', lineHeight: 1.45 }}>
                                         <input
                                             type="checkbox"
