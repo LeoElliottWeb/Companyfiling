@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import homeGif from './home.gif';
 
 // Use the key directly or fallback to env variable if you set one up later
@@ -70,6 +70,11 @@ export default function RadioStation() {
     const [totalCount, setTotalCount] = useState(0);
     const itemsPerPage = 100;
 
+    // Director enrichment state (for Due Soon view)
+    const [syncingDirectors, setSyncingDirectors] = useState(false);
+    const [directorSyncProgress, setDirectorSyncProgress] = useState('');
+    const directorSyncRunIdRef = useRef(0);
+
     // CSV Export state
     const [exporting, setExporting] = useState(false);
     const [exportMessage, setExportMessage] = useState(null);
@@ -102,6 +107,211 @@ export default function RadioStation() {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
         'Content-Type': 'application/json',
+    };
+
+    // ─── Helper: Title-case a name segment cleanly ───
+    const toTitleCaseName = (str) => {
+        if (!str) return '';
+        return str
+            .trim()
+            .toLowerCase()
+            .replace(/(^|[\s-'])([a-z])/g, (_, sep, char) => sep + char.toUpperCase());
+    };
+
+    // ─── Helper: Parse Companies House officer name into { first_name, last_name } ───
+    const parseOfficerFirstAndLastName = (rawName) => {
+        if (!rawName || typeof rawName !== 'string') {
+            return { first_name: '', last_name: '' };
+        }
+
+        const cleaned = rawName.trim();
+        if (cleaned.includes(',')) {
+            // Standard Companies House format: "SURNAME, First Middle"
+            const [surnamePart, ...givenParts] = cleaned.split(',');
+            const givenTokens = givenParts.join(' ').trim().split(/\s+/).filter(Boolean);
+            const firstName = toTitleCaseName(givenTokens[0] || '');
+            const lastName = toTitleCaseName(surnamePart || '');
+            return { first_name: firstName, last_name: lastName };
+        }
+
+        // Fallback format: "First Middle Last"
+        const tokens = cleaned.split(/\s+/).filter(Boolean);
+        if (tokens.length === 1) {
+            return { first_name: toTitleCaseName(tokens[0]), last_name: '' };
+        }
+        return {
+            first_name: toTitleCaseName(tokens[0]),
+            last_name: toTitleCaseName(tokens[tokens.length - 1]),
+        };
+    };
+
+    // ─── Fetch 1 active director's first_name & last_name from Companies House ───
+    const fetchOneDirectorFromCH = async (companyNumber) => {
+        if (!companyNumber) return null;
+
+        const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
+        const headers = {
+            Authorization: authHeader,
+            Accept: 'application/json',
+        };
+
+        const encodedNum = encodeURIComponent(String(companyNumber).trim());
+        const res = await fetch(`${CH_API_BASE}/company/${encodedNum}/officers`, { headers });
+
+        if (!res.ok) {
+            return null;
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+            return null;
+        }
+
+        const data = await res.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+
+        // Find the first active director
+        const activeDirector = items.find(
+            (officer) =>
+                !officer.resigned_on &&
+                (officer.officer_role || '').toLowerCase().includes('director')
+        );
+
+        if (!activeDirector || !activeDirector.name) {
+            return null;
+        }
+
+        const parsed = parseOfficerFirstAndLastName(activeDirector.name);
+        if (!parsed.first_name && !parsed.last_name) {
+            return null;
+        }
+
+        return parsed;
+    };
+
+    // ─── Update `companies_current` row in Supabase with first_name & last_name ───
+    const updateCompanyDirectorInSupabase = async (companyRow, firstName, lastName) => {
+        const filter =
+            companyRow.id !== undefined && companyRow.id !== null
+                ? `id=eq.${encodeURIComponent(companyRow.id)}`
+                : `company_number=eq.${encodeURIComponent(companyRow.company_number)}`;
+
+        const res = await fetch(`${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?${filter}`, {
+            method: 'PATCH',
+            headers: {
+                ...supabaseHeaders,
+                Prefer: 'return=representation',
+            },
+            body: JSON.stringify({
+                first_name: firstName,
+                last_name: lastName,
+            }),
+        });
+
+        if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`Supabase director update failed (${res.status}): ${errText}`);
+        }
+
+        const updatedRows = await res.json();
+        return Array.isArray(updatedRows) && updatedRows.length > 0
+            ? updatedRows[0]
+            : { ...companyRow, first_name: firstName, last_name: lastName };
+    };
+
+    // ─── Enrich companies missing director names from Companies House & save to Supabase ───
+    const enrichDueSoonDirectors = async (rows) => {
+        const targets = (rows || []).filter(
+            (row) =>
+                row.company_number &&
+                (!row.first_name || !String(row.first_name).trim() || !row.last_name || !String(row.last_name).trim())
+        );
+
+        if (targets.length === 0) {
+            setSyncingDirectors(false);
+            setDirectorSyncProgress('');
+            return;
+        }
+
+        const runId = ++directorSyncRunIdRef.current;
+        setSyncingDirectors(true);
+        setDirectorSyncProgress(`Fetching director names from Companies House (0/${targets.length})...`);
+
+        let completed = 0;
+        let updatedCount = 0;
+        const concurrency = 4;
+
+        for (let i = 0; i < targets.length; i += concurrency) {
+            if (directorSyncRunIdRef.current !== runId) return;
+
+            const chunk = targets.slice(i, i + concurrency);
+            await Promise.all(
+                chunk.map(async (row) => {
+                    try {
+                        const director = await fetchOneDirectorFromCH(row.company_number);
+                        if (director && (director.first_name || director.last_name)) {
+                            const updatedRow = await updateCompanyDirectorInSupabase(
+                                row,
+                                director.first_name,
+                                director.last_name
+                            );
+
+                            if (directorSyncRunIdRef.current !== runId) return;
+
+                            updatedCount += 1;
+                            const rowKey = row.id ?? row.company_number;
+
+                            setSupabaseCompanies((prev) =>
+                                prev.map((item) =>
+                                    (item.id ?? item.company_number) === rowKey
+                                        ? {
+                                            ...item,
+                                            ...updatedRow,
+                                            first_name: director.first_name,
+                                            last_name: director.last_name,
+                                        }
+                                        : item
+                                )
+                            );
+
+                            setSelectedCompany((prev) =>
+                                prev && (prev.id ?? prev.company_number) === rowKey
+                                    ? {
+                                        ...prev,
+                                        ...updatedRow,
+                                        first_name: director.first_name,
+                                        last_name: director.last_name,
+                                    }
+                                    : prev
+                            );
+                        }
+                    } catch (err) {
+                        console.warn(`[Director Sync Warning] ${row.company_number}:`, err);
+                    } finally {
+                        completed += 1;
+                        if (directorSyncRunIdRef.current === runId) {
+                            setDirectorSyncProgress(
+                                `Fetching director names from Companies House (${completed}/${targets.length})...`
+                            );
+                        }
+                    }
+                })
+            );
+
+            // Brief pause between batches to stay well within Companies House rate limits
+            if (i + concurrency < targets.length) {
+                await new Promise((resolve) => setTimeout(resolve, 250));
+            }
+        }
+
+        if (directorSyncRunIdRef.current === runId) {
+            setSyncingDirectors(false);
+            setDirectorSyncProgress(
+                updatedCount > 0
+                    ? `Updated ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'} from Companies House.`
+                    : ''
+            );
+        }
     };
 
     // ─── Helper: Build Supabase companies_current query URL ───
@@ -300,6 +510,7 @@ export default function RadioStation() {
 
     // ─── Handle Logout ───
     const handleLogout = () => {
+        directorSyncRunIdRef.current += 1;
         localStorage.removeItem(AUTH_STORAGE_KEY);
         setIsAuthenticated(false);
         setMobileMenuOpen(false);
@@ -309,6 +520,8 @@ export default function RadioStation() {
         setHasSearched(false);
         setError(null);
         setExportMessage(null);
+        setSyncingDirectors(false);
+        setDirectorSyncProgress('');
         setSupabaseCompanies([]);
         setTotalCount(0);
         setCharges([]);
@@ -323,6 +536,9 @@ export default function RadioStation() {
 
     // ─── Fetch companies from Supabase (Direct API Call) ───
     const fetchSupabaseCompanies = async (pageNumber = 1, dueSoonOnly = false) => {
+        directorSyncRunIdRef.current += 1;
+        setSyncingDirectors(false);
+        setDirectorSyncProgress('');
         setLoading(true);
         setError(null);
         setExportMessage(null);
@@ -353,8 +569,14 @@ export default function RadioStation() {
             }
 
             const data = await res.json();
-            setSupabaseCompanies(data || []);
+            const rows = data || [];
+            setSupabaseCompanies(rows);
             setPage(pageNumber);
+
+            // When viewing "Confirmation statements due within 3 months", fetch & save director names
+            if (dueSoonOnly && rows.length > 0) {
+                enrichDueSoonDirectors(rows);
+            }
         } catch (err) {
             console.error('[Supabase fetch error]', err);
             setError('Failed to load database records: ' + err.message);
@@ -828,10 +1050,13 @@ export default function RadioStation() {
     };
 
     const handleViewChange = (newView) => {
+        directorSyncRunIdRef.current += 1;
         setView(newView);
         setSelectedCompany(null);
         setError(null);
         setExportMessage(null);
+        setSyncingDirectors(false);
+        setDirectorSyncProgress('');
         setCompany(null);
         setHasSearched(false);
         setPage(1);
@@ -1252,6 +1477,12 @@ export default function RadioStation() {
                                     <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '16px', wordBreak: 'break-word' }}>{selectedCompany.company_name}</h2>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Company Number: </strong>{selectedCompany.company_number}</p>
+                                        {(selectedCompany.first_name || selectedCompany.last_name) && (
+                                            <p style={{ margin: 0, color: '#ffffff' }}>
+                                                <strong style={{ color: '#a0a4b8' }}>Director: </strong>
+                                                {[selectedCompany.first_name, selectedCompany.last_name].filter(Boolean).join(' ')}
+                                            </p>
+                                        )}
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Confirmation Statement Due: </strong>{formatDate(selectedCompany.next_confirmation_statement)}</p>
                                         {isDueWithinThreeMonths(selectedCompany.next_confirmation_statement) && (
                                             <p style={{ margin: 0, color: '#e53e3e', fontWeight: 600 }}>⚠️ Due within 3 months</p>
@@ -1275,7 +1506,15 @@ export default function RadioStation() {
                             </p>
 
                             {!selectedCompany && !loading && !error && totalCount > 0 && (
-                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
+                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', marginBottom: '16px' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => enrichDueSoonDirectors(supabaseCompanies)}
+                                        disabled={syncingDirectors}
+                                        style={{ padding: '10px 16px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: syncingDirectors ? 'not-allowed' : 'pointer', opacity: syncingDirectors ? 0.6 : 1 }}
+                                    >
+                                        {syncingDirectors ? 'Fetching directors...' : '↻ Sync Directors'}
+                                    </button>
                                     <button
                                         type="button"
                                         onClick={() => handleExportCSV(true)}
@@ -1287,6 +1526,11 @@ export default function RadioStation() {
                                 </div>
                             )}
 
+                            {directorSyncProgress && (
+                                <p style={{ color: syncingDirectors ? '#58a6ff' : '#4ade80', fontSize: '0.88rem', textAlign: 'center', marginTop: 0, marginBottom: '12px' }}>
+                                    {directorSyncProgress}
+                                </p>
+                            )}
                             {exportMessage && <p style={{ color: '#4ade80', fontSize: '0.9rem', textAlign: 'center', marginTop: 0, marginBottom: '16px' }}>{exportMessage}</p>}
                             {loading && <p style={{ color: '#58a6ff' }}>Loading...</p>}
                             {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
@@ -1307,16 +1551,22 @@ export default function RadioStation() {
                                             paddingRight: isMobile ? '4px' : '10px',
                                             marginBottom: '20px'
                                         }}>
-                                            {supabaseCompanies.map((c) => (
-                                                <button key={c.id} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
-                                                        <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
-                                                        <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due {formatDate(c.next_confirmation_statement)}</span>
-                                                    </div>
-                                                    <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Company No: {c.company_number}</span>
-                                                    <span style={{ color: '#58a6ff', fontSize: '0.85rem', wordBreak: 'break-word' }}>{c[COMPANY_EMAIL_COLUMN]}</span>
-                                                </button>
-                                            ))}
+                                            {supabaseCompanies.map((c) => {
+                                                const directorFullName = [c.first_name, c.last_name].filter(Boolean).join(' ');
+                                                return (
+                                                    <button key={c.id} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
+                                                            <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
+                                                            <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due {formatDate(c.next_confirmation_statement)}</span>
+                                                        </div>
+                                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Company No: {c.company_number}</span>
+                                                        <span style={{ color: '#58a6ff', fontSize: '0.85rem', wordBreak: 'break-word' }}>{c[COMPANY_EMAIL_COLUMN]}</span>
+                                                        {directorFullName && (
+                                                            <span style={{ color: '#4ade80', fontSize: '0.85rem' }}>Director: {directorFullName}</span>
+                                                        )}
+                                                    </button>
+                                                );
+                                            })}
                                         </div>
 
                                         {/* Pagination Controls */}
@@ -1346,6 +1596,10 @@ export default function RadioStation() {
                                     <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '16px', wordBreak: 'break-word' }}>{selectedCompany.company_name}</h2>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Company Number: </strong>{selectedCompany.company_number}</p>
+                                        <p style={{ margin: 0, color: '#ffffff' }}>
+                                            <strong style={{ color: '#a0a4b8' }}>Director: </strong>
+                                            {[selectedCompany.first_name, selectedCompany.last_name].filter(Boolean).join(' ') || 'Not available'}
+                                        </p>
                                         <p style={{ margin: 0, color: '#ffffff', wordBreak: 'break-word' }}><strong style={{ color: '#a0a4b8' }}>Email: </strong>{selectedCompany[COMPANY_EMAIL_COLUMN]}</p>
                                         <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Confirmation Statement Due: </strong>{formatDate(selectedCompany.next_confirmation_statement)}</p>
                                         <p style={{ margin: 0, color: '#e53e3e', fontWeight: 600 }}>⚠️ Due within 3 months</p>
