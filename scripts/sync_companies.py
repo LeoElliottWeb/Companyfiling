@@ -11,19 +11,16 @@ BASE_URL = "http://download.companieshouse.gov.uk/"
 ZIP_PATH = "/tmp/companies_house.zip"
 EXTRACT_DIR = "/tmp/companies_house_csv"
 
-# Supabase credentials injected via GitHub Secrets
 SUPABASE_URL = os.environ["SUPABASE_URL"]
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 TABLE_NAME = os.environ.get("SUPABASE_TABLE", "companies")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
-# Map exact Companies House CSV headers -> your Supabase column names.
-# Remove any keys you do not want imported into Supabase.
 COLUMN_MAP = {
     "CompanyName": "company_name",
     "CompanyNumber": "company_number",
-    "ConfStmtNextDueDate": "next_confirmation_statement"
+    "ConfStmtNextDueDate": "next_confirmation_date",
 }
 
 
@@ -63,10 +60,9 @@ def clean_date(series: pd.Series) -> pd.Series:
 
 
 def process_and_upload(csv_path: str):
-    chunk_size = 5000  # Upsert 5,000 rows per Supabase request
+    chunk_size = 5000
     total_upserted = 0
 
-    # on_bad_lines='skip' protects against rare malformed 56-column rows in CH exports
     reader = pd.read_csv(
         csv_path,
         dtype=str,
@@ -76,26 +72,20 @@ def process_and_upload(csv_path: str):
     )
 
     for idx, chunk in enumerate(reader):
-        # Strip accidental leading/trailing whitespace from CSV headers
         chunk.columns = [c.strip() for c in chunk.columns]
 
-        # OPTIONAL FILTER: e.g., keep only Active companies
         if "CompanyStatus" in chunk.columns:
             chunk = chunk[chunk["CompanyStatus"] == "Active"]
 
-        # Select & rename mapped columns that exist in the CSV
         valid_cols = {k.strip(): v for k, v in COLUMN_MAP.items() if k.strip() in chunk.columns}
         df = chunk[list(valid_cols.keys())].rename(columns=valid_cols).copy()
 
-        # Drop rows missing a company_number and deduplicate within batch
         df = df.dropna(subset=["company_number"]).drop_duplicates(subset=["company_number"])
 
-        # Format date columns for Postgres
-        for date_col in ["incorporation_date", "accounts_next_due", "confirmation_statement_due"]:
-            if date_col in df.columns:
-                df[date_col] = clean_date(df[date_col])
+        # Convert next_confirmation_date from dd/mm/yyyy to yyyy-mm-dd
+        if "next_confirmation_date" in df.columns:
+            df["next_confirmation_date"] = clean_date(df["next_confirmation_date"])
 
-        # Replace pandas NaN with None (JSON null)
         records = df.where(pd.notna(df), None).to_dict(orient="records")
 
         if records:
