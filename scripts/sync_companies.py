@@ -1,4 +1,3 @@
-
 import os
 import re
 import zipfile
@@ -55,8 +54,8 @@ def download_and_extract(zip_url: str) -> str:
 
 
 def clean_date(series: pd.Series) -> pd.Series:
-    # Converts UK dd/mm/yyyy to ISO yyyy-mm-dd for Postgres DATE columns
-    parsed = pd.to_datetime(series, format="%d/%m/%Y", errors="coerce")
+    cleaned = series.astype(str).str.strip()
+    parsed = pd.to_datetime(cleaned, format="%d/%m/%Y", errors="coerce")
     return parsed.dt.strftime("%Y-%m-%d").where(parsed.notna(), None)
 
 
@@ -83,9 +82,8 @@ def process_and_upload(csv_path: str):
 
         df = df.dropna(subset=["company_number"]).drop_duplicates(subset=["company_number"])
 
-        # Convert next_confirmation_date from dd/mm/yyyy to yyyy-mm-dd
-        if "next_confirmation_date" in df.columns:
-            df["next_confirmation_date"] = clean_date(df["next_confirmation_date"])
+        if "next_confirmation_statement" in df.columns:
+            df["next_confirmation_statement"] = clean_date(df["next_confirmation_statement"])
 
         records = df.where(pd.notna(df), None).to_dict(orient="records")
 
