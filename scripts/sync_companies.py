@@ -22,15 +22,8 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 # Remove any keys you do not want imported into Supabase.
 COLUMN_MAP = {
     "CompanyName": "company_name",
-    " CompanyNumber": "company_number",  # Note: CH header often has a leading space
     "CompanyNumber": "company_number",
-    "RegAddress.PostCode": "postcode",
-    "CompanyCategory": "company_category",
-    "CompanyStatus": "company_status",
-    "IncorporationDate": "incorporation_date",
-    "Accounts.NextDueDate": "accounts_next_due",
-    "Returns.NextDueDate": "confirmation_statement_due",
-    "SICCode.SicText_1": "sic_code_1",
+    "ConfStmtNextDueDate": "next_confirmation_date"
 }
 
 
