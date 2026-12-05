@@ -23,7 +23,7 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 COLUMN_MAP = {
     "CompanyName": "company_name",
     "CompanyNumber": "company_number",
-    "ConfStmtNextDueDate": "next_confirmation_date"
+    "ConfStmtNextDueDate": "next_confirmation_statement"
 }
 
 
