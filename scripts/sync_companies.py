@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import zipfile
 import requests
 import pandas as pd
@@ -59,8 +60,23 @@ def clean_date(series: pd.Series) -> pd.Series:
     return parsed.dt.strftime("%Y-%m-%d").where(parsed.notna(), None)
 
 
+def upsert_with_retry(records: list[dict], max_retries: int = 5):
+    for attempt in range(1, max_retries + 1):
+        try:
+            supabase.table(TABLE_NAME).upsert(
+                records, on_conflict="company_number"
+            ).execute()
+            return
+        except Exception as e:
+            if attempt == max_retries:
+                raise
+            wait = attempt * 3
+            print(f"Batch warning (attempt {attempt}/{max_retries}): {e}. Retrying in {wait}s...")
+            time.sleep(wait)
+
+
 def process_and_upload(csv_path: str):
-    chunk_size = 5000
+    chunk_size = 1000  # Smaller 1,000-row batches prevent Supabase Nano statement timeouts
     total_upserted = 0
 
     reader = pd.read_csv(
@@ -88,12 +104,10 @@ def process_and_upload(csv_path: str):
         records = df.where(pd.notna(df), None).to_dict(orient="records")
 
         if records:
-            supabase.table(TABLE_NAME).upsert(
-                records, on_conflict="company_number"
-            ).execute()
+            upsert_with_retry(records)
             total_upserted += len(records)
 
-        if (idx + 1) % 20 == 0:
+        if (idx + 1) % 100 == 0:
             print(f"Processed {(idx + 1) * chunk_size:,} raw rows | Upserted {total_upserted:,} records...")
 
     print(f"Sync complete. Total upserted: {total_upserted:,}")
