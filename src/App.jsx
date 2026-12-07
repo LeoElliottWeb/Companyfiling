@@ -6,8 +6,22 @@ const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publisha
 const SUPABASE_URL = 'https://xptlootjhzsunvsqqkro.supabase.co';
 
 // Supabase table and column configuration
-const COMPANIES_TABLE = 'companies_current';
+const COMPANIES_TABLE = 'companies';
 const COMPANY_EMAIL_COLUMN = 'email';
+
+// Explicit columns to avoid heavy `select=*` payloads on 5.2M+ rows
+const COMPANY_SELECT_COLUMNS = [
+    'id',
+    'company_name',
+    'company_number',
+    'first_name',
+    'last_name',
+    COMPANY_EMAIL_COLUMN,
+    'next_confirmation_statement',
+].join(',');
+
+// Safety cap for browser CSV exports to prevent memory crashes / timeouts
+const MAX_EXPORT_ROWS = 50000;
 
 // Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
 const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
@@ -64,13 +78,15 @@ export default function RadioStation() {
     const [view, setView] = useState('search');
     const [selectedCompany, setSelectedCompany] = useState(null);
 
-    // Supabase companies state
+    // Supabase companies state (with cursor stack for instant pagination without offset errors)
     const [supabaseCompanies, setSupabaseCompanies] = useState([]);
     const [page, setPage] = useState(1);
-    const [totalCount, setTotalCount] = useState(0);
+    const [pageCursors, setPageCursors] = useState([null]); // index 0 = page 1 (null cursor)
+    const [hasMorePages, setHasMorePages] = useState(false);
+    const [plannedCount, setPlannedCount] = useState(null);
     const itemsPerPage = 100;
 
-    // Director enrichment state (for Due Soon view)
+    // Director enrichment state (for Due Soon view — triggered manually via Sync Directors)
     const [syncingDirectors, setSyncingDirectors] = useState(false);
     const [directorSyncProgress, setDirectorSyncProgress] = useState('');
     const directorSyncRunIdRef = useRef(0);
@@ -126,7 +142,6 @@ export default function RadioStation() {
 
         const cleaned = rawName.trim();
         if (cleaned.includes(',')) {
-            // Standard Companies House format: "SURNAME, First Middle"
             const [surnamePart, ...givenParts] = cleaned.split(',');
             const givenTokens = givenParts.join(' ').trim().split(/\s+/).filter(Boolean);
             const firstName = toTitleCaseName(givenTokens[0] || '');
@@ -134,7 +149,6 @@ export default function RadioStation() {
             return { first_name: firstName, last_name: lastName };
         }
 
-        // Fallback format: "First Middle Last"
         const tokens = cleaned.split(/\s+/).filter(Boolean);
         if (tokens.length === 1) {
             return { first_name: toTitleCaseName(tokens[0]), last_name: '' };
@@ -170,12 +184,12 @@ export default function RadioStation() {
         const data = await res.json();
         const items = Array.isArray(data.items) ? data.items : [];
 
-        // Find the first active director
-        const activeDirector = items.find(
-            (officer) =>
-                !officer.resigned_on &&
-                (officer.officer_role || '').toLowerCase().includes('director')
-        );
+        const activeDirector =
+            items.find(
+                (officer) =>
+                    !officer.resigned_on &&
+                    (officer.officer_role || '').toLowerCase().includes('director')
+            ) || items.find((officer) => !officer.resigned_on && officer.name);
 
         if (!activeDirector || !activeDirector.name) {
             return null;
@@ -189,7 +203,7 @@ export default function RadioStation() {
         return parsed;
     };
 
-    // ─── Update `companies_current` row in Supabase with first_name & last_name ───
+    // ─── Update `companies` row in Supabase with first_name & last_name ───
     const updateCompanyDirectorInSupabase = async (companyRow, firstName, lastName) => {
         const filter =
             companyRow.id !== undefined && companyRow.id !== null
@@ -200,7 +214,7 @@ export default function RadioStation() {
             method: 'PATCH',
             headers: {
                 ...supabaseHeaders,
-                Prefer: 'return=representation',
+                Prefer: 'return=minimal',
             },
             body: JSON.stringify({
                 first_name: firstName,
@@ -212,11 +226,6 @@ export default function RadioStation() {
             const errText = await res.text();
             throw new Error(`Supabase director update failed (${res.status}): ${errText}`);
         }
-
-        const updatedRows = await res.json();
-        return Array.isArray(updatedRows) && updatedRows.length > 0
-            ? updatedRows[0]
-            : { ...companyRow, first_name: firstName, last_name: lastName };
     };
 
     // ─── Enrich companies missing director names from Companies House & save to Supabase ───
@@ -229,7 +238,7 @@ export default function RadioStation() {
 
         if (targets.length === 0) {
             setSyncingDirectors(false);
-            setDirectorSyncProgress('');
+            setDirectorSyncProgress('All companies on this page already have director names.');
             return;
         }
 
@@ -239,6 +248,7 @@ export default function RadioStation() {
 
         let completed = 0;
         let updatedCount = 0;
+        let dbSaveErrors = 0;
         const concurrency = 4;
 
         for (let i = 0; i < targets.length; i += concurrency) {
@@ -250,12 +260,6 @@ export default function RadioStation() {
                     try {
                         const director = await fetchOneDirectorFromCH(row.company_number);
                         if (director && (director.first_name || director.last_name)) {
-                            const updatedRow = await updateCompanyDirectorInSupabase(
-                                row,
-                                director.first_name,
-                                director.last_name
-                            );
-
                             if (directorSyncRunIdRef.current !== runId) return;
 
                             updatedCount += 1;
@@ -266,7 +270,6 @@ export default function RadioStation() {
                                     (item.id ?? item.company_number) === rowKey
                                         ? {
                                             ...item,
-                                            ...updatedRow,
                                             first_name: director.first_name,
                                             last_name: director.last_name,
                                         }
@@ -278,12 +281,22 @@ export default function RadioStation() {
                                 prev && (prev.id ?? prev.company_number) === rowKey
                                     ? {
                                         ...prev,
-                                        ...updatedRow,
                                         first_name: director.first_name,
                                         last_name: director.last_name,
                                     }
                                     : prev
                             );
+
+                            try {
+                                await updateCompanyDirectorInSupabase(
+                                    row,
+                                    director.first_name,
+                                    director.last_name
+                                );
+                            } catch (dbErr) {
+                                dbSaveErrors += 1;
+                                console.warn(`[Supabase Director Save Warning] ${row.company_number}:`, dbErr);
+                            }
                         }
                     } catch (err) {
                         console.warn(`[Director Sync Warning] ${row.company_number}:`, err);
@@ -298,7 +311,6 @@ export default function RadioStation() {
                 })
             );
 
-            // Brief pause between batches to stay well within Companies House rate limits
             if (i + concurrency < targets.length) {
                 await new Promise((resolve) => setTimeout(resolve, 250));
             }
@@ -306,18 +318,33 @@ export default function RadioStation() {
 
         if (directorSyncRunIdRef.current === runId) {
             setSyncingDirectors(false);
-            setDirectorSyncProgress(
-                updatedCount > 0
-                    ? `Updated ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'} from Companies House.`
-                    : ''
-            );
+            if (updatedCount > 0) {
+                const saveNote = dbSaveErrors > 0
+                    ? ' (displayed on screen; add Supabase UPDATE RLS policy to persist)'
+                    : '';
+                setDirectorSyncProgress(
+                    `Retrieved ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'} from Companies House${saveNote}.`
+                );
+            } else {
+                setDirectorSyncProgress('No new active director names found from Companies House.');
+            }
         }
     };
 
-    // ─── Helper: Build Supabase companies_current query URL ───
-    const buildCompaniesQueryUrl = (dueSoonOnly, limit, offset) => {
+    // ─── Helper: Build Supabase companies query URL using Keyset Cursor (no offset timeouts!) ───
+    const buildCompaniesCursorUrl = (dueSoonOnly, limit, cursor = null) => {
         if (!dueSoonOnly) {
-            return `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?select=*&order=id.desc&limit=${limit}&offset=${offset}`;
+            const cursorFilter = cursor && cursor.id !== undefined && cursor.id !== null
+                ? `&id=lt.${encodeURIComponent(cursor.id)}`
+                : '';
+
+            return (
+                `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}` +
+                `?select=${COMPANY_SELECT_COLUMNS}` +
+                `${cursorFilter}` +
+                `&order=id.desc` +
+                `&limit=${limit}`
+            );
         }
 
         const today = new Date();
@@ -334,14 +361,24 @@ export default function RadioStation() {
         const todayStr = formatISODate(today);
         const threeMonthsStr = formatISODate(threeMonthsFromNow);
 
+        // Keyset cursor for (next_confirmation_statement ASC, id ASC)
+        let cursorFilter = '';
+        if (cursor && cursor.next_confirmation_statement && cursor.id !== undefined && cursor.id !== null) {
+            const d = cursor.next_confirmation_statement;
+            const id = cursor.id;
+            cursorFilter = `&or=(next_confirmation_statement.gt.${d},and(next_confirmation_statement.eq.${d},id.gt.${id}))`;
+        }
+
         return (
-            `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?select=*` +
+            `${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}` +
+            `?select=${COMPANY_SELECT_COLUMNS}` +
             `&next_confirmation_statement=gte.${todayStr}` +
             `&next_confirmation_statement=lte.${threeMonthsStr}` +
             `&${COMPANY_EMAIL_COLUMN}=not.is.null` +
             `&${COMPANY_EMAIL_COLUMN}=neq.` +
-            `&order=next_confirmation_statement.asc` +
-            `&limit=${limit}&offset=${offset}`
+            `${cursorFilter}` +
+            `&order=next_confirmation_statement.asc,id.asc` +
+            `&limit=${limit}`
         );
     };
 
@@ -352,13 +389,15 @@ export default function RadioStation() {
         setError(null);
 
         try {
-            // 1. Fetch ALL matching records in batches of 1000
-            const batchSize = 1000;
-            let offset = 0;
+            const batchSize = 100;
+            let cursor = null;
             let allRows = [];
 
-            while (true) {
-                const url = buildCompaniesQueryUrl(dueSoonOnly, batchSize, offset);
+            while (allRows.length < MAX_EXPORT_ROWS) {
+                const remaining = MAX_EXPORT_ROWS - allRows.length;
+                const fetchLimit = Math.min(batchSize, remaining);
+                const url = buildCompaniesCursorUrl(dueSoonOnly, fetchLimit, cursor);
+
                 const res = await fetch(url, {
                     method: 'GET',
                     headers: supabaseHeaders,
@@ -373,8 +412,13 @@ export default function RadioStation() {
                 if (!Array.isArray(batch) || batch.length === 0) break;
 
                 allRows = allRows.concat(batch);
-                if (batch.length < batchSize) break;
-                offset += batchSize;
+                if (batch.length < fetchLimit) break;
+
+                const lastRow = batch[batch.length - 1];
+                cursor = {
+                    id: lastRow.id,
+                    next_confirmation_statement: lastRow.next_confirmation_statement,
+                };
             }
 
             if (allRows.length === 0) {
@@ -382,7 +426,6 @@ export default function RadioStation() {
                 return;
             }
 
-            // 2. Build CSV content
             const headers = Object.keys(allRows[0]);
             const escapeCSV = (val) => {
                 if (val === null || val === undefined) return '';
@@ -397,14 +440,17 @@ export default function RadioStation() {
                 headers.map(escapeCSV).join(','),
                 ...allRows.map((row) => headers.map((h) => escapeCSV(row[h])).join(',')),
             ];
-            const csvContent = '\uFEFF' + csvLines.join('\r\n'); // UTF-8 BOM for Excel compatibility
+            const csvContent = '\uFEFF' + csvLines.join('\r\n');
 
             const todayDate = new Date().toISOString().slice(0, 10);
             const suggestedName = dueSoonOnly
                 ? `confirmation_statements_due_${todayDate}.csv`
-                : `companies_current_${todayDate}.csv`;
+                : `companies_${todayDate}.csv`;
 
-            // 3. Let user choose folder & filename via File System Access API (Chrome/Edge/Opera)
+            const cappedNote = allRows.length >= MAX_EXPORT_ROWS
+                ? ` (capped at ${MAX_EXPORT_ROWS.toLocaleString('en-GB')} rows for browser stability)`
+                : '';
+
             if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
                 const fileHandle = await window.showSaveFilePicker({
                     suggestedName,
@@ -418,9 +464,8 @@ export default function RadioStation() {
                 const writable = await fileHandle.createWritable();
                 await writable.write(csvContent);
                 await writable.close();
-                setExportMessage(`Exported ${allRows.length.toLocaleString('en-GB')} companies to CSV.`);
+                setExportMessage(`Exported ${allRows.length.toLocaleString('en-GB')} companies to CSV${cappedNote}.`);
             } else {
-                // Fallback for browsers that do not support showSaveFilePicker (Firefox/Safari/Mobile)
                 const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
                 const blobUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
@@ -430,10 +475,9 @@ export default function RadioStation() {
                 link.click();
                 document.body.removeChild(link);
                 URL.revokeObjectURL(blobUrl);
-                setExportMessage(`Downloaded ${allRows.length.toLocaleString('en-GB')} companies to CSV.`);
+                setExportMessage(`Downloaded ${allRows.length.toLocaleString('en-GB')} companies to CSV${cappedNote}.`);
             }
         } catch (err) {
-            // Ignore if the user simply clicked Cancel in the folder picker
             if (err && err.name === 'AbortError') {
                 return;
             }
@@ -523,7 +567,9 @@ export default function RadioStation() {
         setSyncingDirectors(false);
         setDirectorSyncProgress('');
         setSupabaseCompanies([]);
-        setTotalCount(0);
+        setPageCursors([null]);
+        setHasMorePages(false);
+        setPlannedCount(null);
         setCharges([]);
         setChargesError(null);
         setChargesSuccess(null);
@@ -534,8 +580,8 @@ export default function RadioStation() {
         setEditingCostId(null);
     };
 
-    // ─── Fetch companies from Supabase (Direct API Call) ───
-    const fetchSupabaseCompanies = async (pageNumber = 1, dueSoonOnly = false) => {
+    // ─── Fetch companies from Supabase using Cursor Pagination ───
+    const fetchSupabaseCompanies = async (targetPage = 1, dueSoonOnly = false, customCursors = pageCursors) => {
         directorSyncRunIdRef.current += 1;
         setSyncingDirectors(false);
         setDirectorSyncProgress('');
@@ -544,14 +590,14 @@ export default function RadioStation() {
         setExportMessage(null);
 
         try {
-            const offset = (pageNumber - 1) * itemsPerPage;
-            const url = buildCompaniesQueryUrl(dueSoonOnly, itemsPerPage, offset);
+            const cursor = customCursors[targetPage - 1] || null;
+            const url = buildCompaniesCursorUrl(dueSoonOnly, itemsPerPage, cursor);
 
             const res = await fetch(url, {
                 method: 'GET',
                 headers: {
                     ...supabaseHeaders,
-                    Prefer: 'count=exact',
+                    Prefer: 'count=planned',
                 },
             });
 
@@ -561,22 +607,37 @@ export default function RadioStation() {
             }
 
             const contentRange = res.headers.get('content-range');
-            if (contentRange) {
+            if (contentRange && contentRange.includes('/')) {
                 const total = parseInt(contentRange.split('/')[1], 10);
-                setTotalCount(isNaN(total) ? 0 : total);
+                setPlannedCount(!isNaN(total) && total > 0 ? total : null);
             } else {
-                setTotalCount(0);
+                setPlannedCount(null);
             }
 
             const data = await res.json();
-            const rows = data || [];
-            setSupabaseCompanies(rows);
-            setPage(pageNumber);
+            const pageRows = Array.isArray(data) ? data : [];
 
-            // When viewing "Confirmation statements due within 3 months", fetch & save director names
-            if (dueSoonOnly && rows.length > 0) {
-                enrichDueSoonDirectors(rows);
+            // If user clicked Next and there are 0 more records, stay on current page & disable Next
+            if (pageRows.length === 0 && targetPage > 1) {
+                setHasMorePages(false);
+                setExportMessage('You have reached the end of the list.');
+                return;
             }
+
+            if (pageRows.length > 0) {
+                const lastRow = pageRows[pageRows.length - 1];
+                const nextCursor = {
+                    id: lastRow.id,
+                    next_confirmation_statement: lastRow.next_confirmation_statement,
+                };
+                const updatedCursors = [...customCursors];
+                updatedCursors[targetPage] = nextCursor;
+                setPageCursors(updatedCursors);
+            }
+
+            setHasMorePages(pageRows.length === itemsPerPage);
+            setSupabaseCompanies(pageRows);
+            setPage(targetPage);
         } catch (err) {
             console.error('[Supabase fetch error]', err);
             setError('Failed to load database records: ' + err.message);
@@ -1060,7 +1121,9 @@ export default function RadioStation() {
         setCompany(null);
         setHasSearched(false);
         setPage(1);
-        setTotalCount(0);
+        setPageCursors([null]);
+        setHasMorePages(false);
+        setPlannedCount(null);
         setSupabaseCompanies([]);
         setMobileMenuOpen(false);
         setChargesError(null);
@@ -1071,9 +1134,9 @@ export default function RadioStation() {
         setEditingCostId(null);
 
         if (newView === 'companies') {
-            fetchSupabaseCompanies(1, false);
+            fetchSupabaseCompanies(1, false, [null]);
         } else if (newView === 'dueSoon') {
-            fetchSupabaseCompanies(1, true);
+            fetchSupabaseCompanies(1, true, [null]);
         } else if (newView === 'charges') {
             fetchCharges();
         } else if (newView === 'costs') {
@@ -1401,10 +1464,11 @@ export default function RadioStation() {
                         <>
                             <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>List of companies</h1>
                             <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
-                                Companies stored in the database {totalCount > 0 && `(showing ${(page - 1) * itemsPerPage + 1}-${Math.min(page * itemsPerPage, totalCount)} of ${totalCount})`}.
+                                Showing records {(page - 1) * itemsPerPage + 1}–{(page - 1) * itemsPerPage + supabaseCompanies.length}
+                                {plannedCount ? ` (approx. ${plannedCount.toLocaleString('en-GB')} total)` : ''}.
                             </p>
 
-                            {!selectedCompany && !loading && !error && totalCount > 0 && (
+                            {!selectedCompany && !loading && !error && supabaseCompanies.length > 0 && (
                                 <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
                                     <button
                                         type="button"
@@ -1439,7 +1503,7 @@ export default function RadioStation() {
                                         marginBottom: '20px'
                                     }}>
                                         {supabaseCompanies.map((c) => (
-                                            <button key={c.id} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                            <button key={c.id ?? c.company_number} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
                                                     <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
                                                     {isDueWithinThreeMonths(c.next_confirmation_statement) && (
@@ -1463,8 +1527,8 @@ export default function RadioStation() {
                                         <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
                                         <button
                                             onClick={() => fetchSupabaseCompanies(page + 1, false)}
-                                            disabled={page * itemsPerPage >= totalCount || loading}
-                                            style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page * itemsPerPage >= totalCount ? '#555' : '#58a6ff', cursor: page * itemsPerPage >= totalCount ? 'not-allowed' : 'pointer' }}
+                                            disabled={!hasMorePages || loading}
+                                            style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: !hasMorePages ? '#555' : '#58a6ff', cursor: !hasMorePages ? 'not-allowed' : 'pointer' }}
                                         >
                                             Next →
                                         </button>
@@ -1499,13 +1563,11 @@ export default function RadioStation() {
                         <>
                             <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>Confirmation statements due</h1>
                             <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
-                                {!loading && !error && (
-                                    <strong style={{ color: '#ffffff' }}>{totalCount.toLocaleString('en-GB')} </strong>
-                                )}
-                                Companies with confirmation statements due within the next 3 months.
+                                Companies with confirmation statements due within the next 3 months
+                                {!loading && !error && supabaseCompanies.length > 0 && ` (page ${page} — ${supabaseCompanies.length} shown)`}.
                             </p>
 
-                            {!selectedCompany && !loading && !error && totalCount > 0 && (
+                            {!selectedCompany && !loading && !error && supabaseCompanies.length > 0 && (
                                 <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', marginBottom: '16px' }}>
                                     <button
                                         type="button"
@@ -1554,7 +1616,7 @@ export default function RadioStation() {
                                             {supabaseCompanies.map((c) => {
                                                 const directorFullName = [c.first_name, c.last_name].filter(Boolean).join(' ');
                                                 return (
-                                                    <button key={c.id} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                    <button key={c.id ?? c.company_number} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
                                                             <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
                                                             <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due {formatDate(c.next_confirmation_statement)}</span>
@@ -1581,8 +1643,8 @@ export default function RadioStation() {
                                             <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
                                             <button
                                                 onClick={() => fetchSupabaseCompanies(page + 1, true)}
-                                                disabled={page * itemsPerPage >= totalCount || loading}
-                                                style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page * itemsPerPage >= totalCount ? '#555' : '#58a6ff', cursor: page * itemsPerPage >= totalCount ? 'not-allowed' : 'pointer' }}
+                                                disabled={!hasMorePages || loading}
+                                                style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: !hasMorePages ? '#555' : '#58a6ff', cursor: !hasMorePages ? 'not-allowed' : 'pointer' }}
                                             >
                                                 Next →
                                             </button>
