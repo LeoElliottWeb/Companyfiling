@@ -81,7 +81,7 @@ export default function RadioStation() {
     // Supabase companies state (with cursor stack for instant pagination without offset errors)
     const [supabaseCompanies, setSupabaseCompanies] = useState([]);
     const [page, setPage] = useState(1);
-    const [pageCursors, setPageCursors] = useState([null]); // index 0 = page 1 (null cursor)
+    const [pageCursors, setPageCursors] = useState([null]);
     const [hasMorePages, setHasMorePages] = useState(false);
     const [plannedCount, setPlannedCount] = useState(null);
     const itemsPerPage = 100;
@@ -214,7 +214,7 @@ export default function RadioStation() {
             method: 'PATCH',
             headers: {
                 ...supabaseHeaders,
-                Prefer: 'return=minimal',
+                Prefer: 'return=representation',
             },
             body: JSON.stringify({
                 first_name: firstName,
@@ -224,7 +224,12 @@ export default function RadioStation() {
 
         if (!res.ok) {
             const errText = await res.text();
-            throw new Error(`Supabase director update failed (${res.status}): ${errText}`);
+            throw new Error(`HTTP ${res.status}: ${errText}`);
+        }
+
+        const updated = await res.json();
+        if (!Array.isArray(updated) || updated.length === 0) {
+            throw new Error('0 rows updated (check RLS UPDATE/SELECT policy or matching id)');
         }
     };
 
@@ -244,11 +249,12 @@ export default function RadioStation() {
 
         const runId = ++directorSyncRunIdRef.current;
         setSyncingDirectors(true);
-        setDirectorSyncProgress(`Fetching director names from Companies House (0/${targets.length})...`);
+        setDirectorSyncProgress(`Fetching & saving director names (0/${targets.length})...`);
 
         let completed = 0;
         let updatedCount = 0;
-        let dbSaveErrors = 0;
+        let savedToDbCount = 0;
+        let firstDbError = '';
         const concurrency = 4;
 
         for (let i = 0; i < targets.length; i += concurrency) {
@@ -293,8 +299,11 @@ export default function RadioStation() {
                                     director.first_name,
                                     director.last_name
                                 );
+                                savedToDbCount += 1;
                             } catch (dbErr) {
-                                dbSaveErrors += 1;
+                                if (!firstDbError) {
+                                    firstDbError = dbErr.message || 'Unknown DB error';
+                                }
                                 console.warn(`[Supabase Director Save Warning] ${row.company_number}:`, dbErr);
                             }
                         }
@@ -304,7 +313,7 @@ export default function RadioStation() {
                         completed += 1;
                         if (directorSyncRunIdRef.current === runId) {
                             setDirectorSyncProgress(
-                                `Fetching director names from Companies House (${completed}/${targets.length})...`
+                                `Fetching & saving director names (${completed}/${targets.length} checked, ${savedToDbCount} saved to DB)...`
                             );
                         }
                     }
@@ -319,11 +328,11 @@ export default function RadioStation() {
         if (directorSyncRunIdRef.current === runId) {
             setSyncingDirectors(false);
             if (updatedCount > 0) {
-                const saveNote = dbSaveErrors > 0
-                    ? ' (displayed on screen; add Supabase UPDATE RLS policy to persist)'
-                    : '';
+                const dbNote = firstDbError
+                    ? ` — DB save failed (${firstDbError})`
+                    : ` and saved ${savedToDbCount} to the companies table.`;
                 setDirectorSyncProgress(
-                    `Retrieved ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'} from Companies House${saveNote}.`
+                    `Retrieved ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'}${dbNote}`
                 );
             } else {
                 setDirectorSyncProgress('No new active director names found from Companies House.');
@@ -331,7 +340,7 @@ export default function RadioStation() {
         }
     };
 
-    // ─── Helper: Build Supabase companies query URL using Keyset Cursor (no offset timeouts!) ───
+    // ─── Helper: Build Supabase companies query URL using Keyset Cursor ───
     const buildCompaniesCursorUrl = (dueSoonOnly, limit, cursor = null) => {
         if (!dueSoonOnly) {
             const cursorFilter = cursor && cursor.id !== undefined && cursor.id !== null
@@ -361,7 +370,6 @@ export default function RadioStation() {
         const todayStr = formatISODate(today);
         const threeMonthsStr = formatISODate(threeMonthsFromNow);
 
-        // Keyset cursor for (next_confirmation_statement ASC, id ASC)
         let cursorFilter = '';
         if (cursor && cursor.next_confirmation_statement && cursor.id !== undefined && cursor.id !== null) {
             const d = cursor.next_confirmation_statement;
@@ -384,14 +392,55 @@ export default function RadioStation() {
 
     // ─── Export companies to CSV with Folder/File Picker ───
     const handleExportCSV = async (dueSoonOnly = false) => {
-        setExporting(true);
-        setExportMessage(null);
         setError(null);
+        setExportMessage(null);
+
+        const todayDate = new Date().toISOString().slice(0, 10);
+        const suggestedName = dueSoonOnly
+            ? `confirmation_statements_due_${todayDate}.csv`
+            : `companies_${todayDate}.csv`;
+
+        let fileHandle = null;
+
+        // Open folder/file picker IMMEDIATELY while user click gesture is still active
+        if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+            try {
+                fileHandle = await window.showSaveFilePicker({
+                    suggestedName,
+                    types: [
+                        {
+                            description: 'CSV File',
+                            accept: { 'text/csv': ['.csv'] },
+                        },
+                    ],
+                });
+            } catch (pickerErr) {
+                if (pickerErr && pickerErr.name === 'AbortError') {
+                    return;
+                }
+                console.warn('[SaveFilePicker fallback]', pickerErr);
+                fileHandle = null;
+            }
+        }
+
+        setExporting(true);
+        setExportMessage('Fetching records for CSV export...');
 
         try {
             const batchSize = 100;
             let cursor = null;
             let allRows = [];
+
+            // Map any in-memory synced director names in case DB hasn't been synced for all rows yet
+            const inMemoryDirectorMap = new Map();
+            supabaseCompanies.forEach((c) => {
+                if (c.first_name || c.last_name) {
+                    inMemoryDirectorMap.set(c.id ?? c.company_number, {
+                        first_name: c.first_name || '',
+                        last_name: c.last_name || '',
+                    });
+                }
+            });
 
             while (allRows.length < MAX_EXPORT_ROWS) {
                 const remaining = MAX_EXPORT_ROWS - allRows.length;
@@ -411,7 +460,18 @@ export default function RadioStation() {
                 const batch = await res.json();
                 if (!Array.isArray(batch) || batch.length === 0) break;
 
-                allRows = allRows.concat(batch);
+                const mergedBatch = batch.map((row) => {
+                    const mem = inMemoryDirectorMap.get(row.id ?? row.company_number);
+                    return {
+                        ...row,
+                        first_name: row.first_name || mem?.first_name || '',
+                        last_name: row.last_name || mem?.last_name || '',
+                    };
+                });
+
+                allRows = allRows.concat(mergedBatch);
+                setExportMessage(`Fetching records for CSV export (${allRows.length.toLocaleString('en-GB')} loaded)...`);
+
                 if (batch.length < fetchLimit) break;
 
                 const lastRow = batch[batch.length - 1];
@@ -422,6 +482,11 @@ export default function RadioStation() {
             }
 
             if (allRows.length === 0) {
+                if (fileHandle) {
+                    const writable = await fileHandle.createWritable();
+                    await writable.write('');
+                    await writable.close();
+                }
                 setExportMessage('No records found to export.');
                 return;
             }
@@ -442,25 +507,11 @@ export default function RadioStation() {
             ];
             const csvContent = '\uFEFF' + csvLines.join('\r\n');
 
-            const todayDate = new Date().toISOString().slice(0, 10);
-            const suggestedName = dueSoonOnly
-                ? `confirmation_statements_due_${todayDate}.csv`
-                : `companies_${todayDate}.csv`;
-
             const cappedNote = allRows.length >= MAX_EXPORT_ROWS
                 ? ` (capped at ${MAX_EXPORT_ROWS.toLocaleString('en-GB')} rows for browser stability)`
                 : '';
 
-            if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
-                const fileHandle = await window.showSaveFilePicker({
-                    suggestedName,
-                    types: [
-                        {
-                            description: 'CSV File',
-                            accept: { 'text/csv': ['.csv'] },
-                        },
-                    ],
-                });
+            if (fileHandle) {
                 const writable = await fileHandle.createWritable();
                 await writable.write(csvContent);
                 await writable.close();
@@ -478,10 +529,8 @@ export default function RadioStation() {
                 setExportMessage(`Downloaded ${allRows.length.toLocaleString('en-GB')} companies to CSV${cappedNote}.`);
             }
         } catch (err) {
-            if (err && err.name === 'AbortError') {
-                return;
-            }
             console.error('[CSV Export Error]', err);
+            setExportMessage(null);
             setError('Failed to export CSV: ' + (err.message || 'Unknown error'));
         } finally {
             setExporting(false);
@@ -617,7 +666,6 @@ export default function RadioStation() {
             const data = await res.json();
             const pageRows = Array.isArray(data) ? data : [];
 
-            // If user clicked Next and there are 0 more records, stay on current page & disable Next
             if (pageRows.length === 0 && targetPage > 1) {
                 setHasMorePages(false);
                 setExportMessage('You have reached the end of the list.');
