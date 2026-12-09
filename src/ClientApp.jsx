@@ -56,6 +56,38 @@ function mapDbVeriffStatus(dbStatus) {
     return 'idle';
 }
 
+// Reusable Brand Logo matching companyfiling.online
+function BrandLogo() {
+    return (
+        <a href="/info" className="cf-brand">
+            <div className="cf-logo-box">
+                <svg viewBox="0 0 120 92" width="100%" height="100%" role="img" aria-label="companyfiling.online logo">
+                    <defs>
+                        <linearGradient id="cf-doc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stopColor="#0284c7" />
+                            <stop offset="100%" stopColor="#14b8a6" />
+                        </linearGradient>
+                        <linearGradient id="cf-house-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stopColor="#1e3a8a" />
+                            <stop offset="100%" stopColor="#2563eb" />
+                        </linearGradient>
+                    </defs>
+                    <rect x="21" y="14" width="8" height="16" fill="#1d4ed8" />
+                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="url(#cf-house-grad)" />
+                    <path d="M34 32l12 11v7H34z" fill="#14b8a6" />
+                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="url(#cf-house-grad)" />
+                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="url(#cf-doc-grad)" />
+                    <path d="M89 18v16h16z" fill="#14b8a6" />
+                    <path d="M45 78l31.5-28.5-6-6 18.5-3-3 18.5-6-6-30.5 29.5z" fill="#1d4ed8" />
+                </svg>
+            </div>
+            <span className="cf-brand-text">
+                companyfiling<span>.online</span>
+            </span>
+        </a>
+    );
+}
+
 export default function ClientApp() {
     // Responsive state
     const [isMobile, setIsMobile] = useState(() =>
@@ -98,7 +130,7 @@ export default function ClientApp() {
         }
     });
 
-    // Auth mode: 'checking' | 'firstVisit' | 'login' | 'resetFromLogin'
+    // Auth mode: 'checking' | 'firstVisit' | 'login' | 'resetFromLogin' | 'missingParams'
     const [authMode, setAuthMode] = useState('checking');
     const [existingUser, setExistingUser] = useState(null);
     const [passwordInput, setPasswordInput] = useState('');
@@ -130,17 +162,21 @@ export default function ClientApp() {
     const [cs01FilingMessage, setCs01FilingMessage] = useState(null);
 
     // Filing approval & Stripe payment state
-    const [approvalLoading, setApprovalLoading] = useState(false);
-    const [approvalMessage, setApprovalMessage] = useState(null);
     const [showFilingSteps, setShowFilingSteps] = useState(false);
     const [paymentLoading, setPaymentLoading] = useState(false);
     const [paymentMessage, setPaymentMessage] = useState(() => {
         const { paymentStatus } = getUrlParams();
         if (paymentStatus === 'success') {
-            return { type: 'success', text: 'Payment received! Thank you—your confirmation statement filing is now moving to the next step.' };
+            return {
+                type: 'success',
+                text: 'Payment received! Thank you—your confirmation statement filing is now moving to the next step.',
+            };
         }
         if (paymentStatus === 'cancelled') {
-            return { type: 'error', text: 'Payment was cancelled. You can complete payment below whenever you are ready.' };
+            return {
+                type: 'error',
+                text: 'Payment was cancelled. You can complete payment below whenever you are ready.',
+            };
         }
         return null;
     });
@@ -205,7 +241,7 @@ export default function ClientApp() {
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
     const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
     const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
-    const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 70;
+    const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
     // Clean up any open Veriff frame on unmount
@@ -239,7 +275,7 @@ export default function ClientApp() {
                     ),
                 ]);
 
-                let totalCharged = 70;
+                let totalCharged = 75;
                 if (chargeRes.ok) {
                     const chargeData = await chargeRes.json();
                     if (Array.isArray(chargeData) && chargeData.length > 0 && chargeData[0].fee !== null) {
@@ -328,6 +364,123 @@ export default function ClientApp() {
 
         checkUserAccount();
     }, [clientSession, urlParams.companyNumber, urlParams.email]);
+
+    // ─── Load client portal data once authenticated ───
+    useEffect(() => {
+        if (!clientSession?.company_number) return;
+        loadClientData(clientSession.company_number);
+    }, [clientSession?.company_number]);
+
+    const loadClientData = async (companyNumber) => {
+        if (!companyNumber) return;
+        const cleanNum = companyNumber.trim().toUpperCase();
+        setLoading(true);
+        setError(null);
+
+        try {
+            const chHeaders = {
+                Authorization: 'Basic ' + btoa(`${CH_API_KEY}:`),
+            };
+
+            const [
+                compRes,
+                chProfileRes,
+                chOfficersRes,
+                historyRes,
+                chargeRes,
+                veriffRes,
+            ] = await Promise.all([
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodeURIComponent(cleanNum)}&select=*&limit=1`,
+                    { method: 'GET', headers: supabaseHeaders }
+                ),
+                fetch(`${CH_API_BASE}/company/${encodeURIComponent(cleanNum)}`, {
+                    method: 'GET',
+                    headers: chHeaders,
+                }).catch(() => null),
+                fetch(`${CH_API_BASE}/company/${encodeURIComponent(cleanNum)}/officers`, {
+                    method: 'GET',
+                    headers: chHeaders,
+                }).catch(() => null),
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/confirmation_statements?company_number=eq.${encodeURIComponent(
+                        cleanNum
+                    )}&select=*&order=created_at.desc`,
+                    { method: 'GET', headers: supabaseHeaders }
+                ).catch(() => null),
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
+                    { method: 'GET', headers: supabaseHeaders }
+                ).catch(() => null),
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodeURIComponent(
+                        cleanNum
+                    )}&select=*&order=updated_at.desc`,
+                    { method: 'GET', headers: supabaseHeaders }
+                ).catch(() => null),
+            ]);
+
+            if (compRes && compRes.ok) {
+                const compData = await compRes.json();
+                if (Array.isArray(compData) && compData.length > 0) {
+                    setCompanyRecord(compData[0]);
+                    setEmailInput(compData[0].email || clientSession?.email || '');
+                } else {
+                    setEmailInput(clientSession?.email || '');
+                }
+            }
+
+            if (chProfileRes && chProfileRes.ok) {
+                const profileJson = await chProfileRes.json();
+                setChProfile(profileJson);
+            }
+
+            if (chOfficersRes && chOfficersRes.ok) {
+                const officersJson = await chOfficersRes.json();
+                const activeDirectors = (officersJson?.items || [])
+                    .filter((item) => !item.resigned_on)
+                    .map((item) => ({
+                        name: formatOfficerName(item.name),
+                        role: formatStatus(item.officer_role),
+                        appointed_on: item.appointed_on || null,
+                        nationality: item.nationality || '—',
+                        country_of_residence: item.country_of_residence || '—',
+                        occupation: item.occupation || '—',
+                    }));
+                setDirectors(activeDirectors);
+            }
+
+            if (historyRes && historyRes.ok) {
+                const histJson = await historyRes.json();
+                setFilingHistory(Array.isArray(histJson) ? histJson : []);
+            }
+
+            if (chargeRes && chargeRes.ok) {
+                const chargeJson = await chargeRes.json();
+                if (Array.isArray(chargeJson) && chargeJson.length > 0 && chargeJson[0].fee !== null) {
+                    setServiceFee(Number(chargeJson[0].fee));
+                }
+            }
+
+            if (veriffRes && veriffRes.ok) {
+                const veriffJson = await veriffRes.json();
+                if (Array.isArray(veriffJson)) {
+                    const statusMap = {};
+                    veriffJson.forEach((row) => {
+                        if (row.director_name && !statusMap[row.director_name]) {
+                            statusMap[row.director_name] = mapDbVeriffStatus(row.status);
+                        }
+                    });
+                    setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
+                }
+            }
+        } catch (err) {
+            console.error('[Load Client Data Error]', err);
+            setError(err.message || 'Unable to load company portal details.');
+        } finally {
+            setLoading(false);
+        }
+    };
 
     // ─── Helpers ───
     function formatOfficerName(name) {
@@ -451,7 +604,7 @@ export default function ClientApp() {
                     email,
                     company_number: companyNumber,
                     subject: 'Your Client Portal Password Was Changed',
-                    message: `Your password for company ${companyNumber} on NoirSoft Company Services was updated. If you did not make this change, please contact Sales@NoirSoft.net immediately.`,
+                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact Sales@NoirSoft.net immediately.`,
                 }),
             });
             return res.ok;
@@ -496,19 +649,6 @@ export default function ClientApp() {
     // ─── Open Veriff Identity Verification Directly Inside the Website (InContext SDK) ───
     const handleStartVeriffVerification = async (director) => {
         if (!director?.name || !displayCompanyNumber) return;
-
-        // For Testing comment out
-        /*
-        if (!isPaid) {
-            setVeriffMessage({
-                type: 'error',
-                text: 'Please complete Step 1 payment before starting director identity verification.',
-            });
-            return;
-        }
-        */
-
-        
 
         const targetEmail = companyRecord?.email || clientSession?.email || '';
         const nameParts = director.name.trim().split(/\s+/);
@@ -615,21 +755,6 @@ export default function ClientApp() {
             return;
         }
 
-        // For Testing comment out
-        /*
-        const allDirectorsVerified =
-            directors.length > 0 &&
-            directors.every((d) => veriffStatus[d.name] === 'verified');
-
-        if (!allDirectorsVerified) {
-            setCs01FilingMessage({
-                type: 'error',
-                text: 'All active directors must complete Veriff identity verification before filing.',
-            });
-            return;
-        }
-        */
-
         setCs01FilingLoading(true);
 
         try {
@@ -668,7 +793,6 @@ export default function ClientApp() {
                 text: `Confirmation statement filed with Companies House! Reference: ${data.filing_reference || 'Recorded'}${data.mode === 'test' ? ' (Test Mode)' : ''}.`,
             });
 
-            // Reload portal data so Step 3 & Step 4 and Filing History update immediately
             await loadClientData(displayCompanyNumber);
         } catch (err) {
             console.error('[CS01 Filing Error]', err);
@@ -689,7 +813,7 @@ export default function ClientApp() {
         setPaymentMessage(null);
 
         try {
-            const feeToCharge = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 70;
+            const feeToCharge = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
             const currentUrl = window.location.origin + window.location.pathname;
             const queryBase = `?company_number=${encodeURIComponent(displayCompanyNumber)}&email=${encodeURIComponent(
                 companyRecord?.email || clientSession?.email || ''
@@ -732,7 +856,7 @@ export default function ClientApp() {
         }
     };
 
-    // ─── 1. First Visit: Create Password & Login (No Email Required) ───
+    // ─── 1. First Visit: Create Password & Login ───
     const handleCreatePasswordAndLogin = async (e) => {
         e.preventDefault();
         setAuthError(null);
@@ -771,33 +895,29 @@ export default function ClientApp() {
                         password_hash: hashed,
                     }),
                 });
-                if (!res.ok) {
-                    const errText = await res.text();
-                    throw new Error(`Could not create account (${res.status}): ${errText}`);
-                }
+                if (!res.ok) throw new Error(`Could not create portal account (${res.status}).`);
                 const data = await res.json();
                 savedUser = Array.isArray(data) ? data[0] : null;
             }
 
-            const session = {
-                user_id: savedUser?.id || null,
+            const sessionPayload = {
+                id: savedUser?.id || null,
                 company_number: urlParams.companyNumber,
                 email: urlParams.email,
             };
-
-            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(session));
-            setClientSession(session);
+            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
+            setClientSession(sessionPayload);
             setPasswordInput('');
             setConfirmPasswordInput('');
         } catch (err) {
-            console.error('[First Visit Password Error]', err);
-            setAuthError(err.message || 'Failed to create password.');
+            console.error('[Create Password Error]', err);
+            setAuthError(err.message || 'Could not create password.');
         } finally {
             setAuthLoading(false);
         }
     };
 
-    // ─── 2. Returning Visit: Sign In ───
+    // ─── 2. Returning Visit: Login with Password ───
     const handleLogin = async (e) => {
         e.preventDefault();
         setAuthError(null);
@@ -811,49 +931,38 @@ export default function ClientApp() {
         setAuthLoading(true);
         try {
             const hashed = await hashPassword(passwordInput);
-
             const res = await fetch(
                 `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
                     urlParams.companyNumber
                 )}&email=eq.${encodeURIComponent(urlParams.email)}&select=*&limit=1`,
-                {
-                    method: 'GET',
-                    headers: supabaseHeaders,
-                }
+                { method: 'GET', headers: supabaseHeaders }
             );
 
-            if (!res.ok) throw new Error(`Sign in failed (${res.status}).`);
+            if (!res.ok) throw new Error(`Login verification failed (${res.status}).`);
             const data = await res.json();
+            const userRecord = Array.isArray(data) && data.length > 0 ? data[0] : null;
 
-            if (!Array.isArray(data) || data.length === 0) {
-                setAuthError('Account not found.');
-                return;
+            if (!userRecord || userRecord.password_hash !== hashed) {
+                throw new Error('Incorrect password. Please try again or reset your password.');
             }
 
-            const user = data[0];
-            if (user.password_hash !== hashed) {
-                setAuthError('Incorrect password. Please try again.');
-                return;
-            }
-
-            const session = {
-                user_id: user.id,
+            const sessionPayload = {
+                id: userRecord.id,
                 company_number: urlParams.companyNumber,
                 email: urlParams.email,
             };
-
-            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(session));
-            setClientSession(session);
+            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
+            setClientSession(sessionPayload);
             setPasswordInput('');
         } catch (err) {
-            console.error('[Client Login Error]', err);
-            setAuthError(err.message || 'Sign in failed.');
+            console.error('[Login Error]', err);
+            setAuthError(err.message || 'Unable to sign in.');
         } finally {
             setAuthLoading(false);
         }
     };
 
-    // ─── 3. Login Page: Change Password with Email Notification ───
+    // ─── 3. Reset Password From Login Screen ───
     const handleResetPasswordFromLogin = async (e) => {
         e.preventDefault();
         setAuthError(null);
@@ -871,7 +980,6 @@ export default function ClientApp() {
         setAuthLoading(true);
         try {
             const hashed = await hashPassword(passwordInput);
-
             const res = await fetch(
                 `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
                     urlParams.companyNumber
@@ -883,39 +991,74 @@ export default function ClientApp() {
                 }
             );
 
-            if (!res.ok) {
-                throw new Error(`Could not update password (${res.status}).`);
-            }
-
-            const emailSent = await sendPasswordChangeEmail(urlParams.email, urlParams.companyNumber);
+            if (!res.ok) throw new Error(`Password reset failed (${res.status}).`);
+            await sendPasswordChangeEmail(urlParams.email, urlParams.companyNumber);
 
             setPasswordInput('');
             setConfirmPasswordInput('');
+            setAuthSuccess('Your password has been updated. Please sign in with your new password.');
             setAuthMode('login');
-            setAuthSuccess(
-                emailSent
-                    ? `Password updated. A confirmation email has been sent to ${urlParams.email}.`
-                    : `Password updated. (Note: email notification service is not yet configured for ${urlParams.email}.)`
-            );
         } catch (err) {
-            console.error('[Login Password Reset Error]', err);
-            setAuthError(err.message || 'Could not change password.');
+            console.error('[Reset Password Error]', err);
+            setAuthError(err.message || 'Could not reset password.');
         } finally {
             setAuthLoading(false);
         }
     };
 
-    // ─── 4. In-Portal: Change Password ───
-    const handleInPortalPasswordChange = async (e) => {
+    // ─── 4. In-Portal Email Update ───
+    const handleSaveEmail = async (e) => {
+        e.preventDefault();
+        const trimmed = emailInput.trim().toLowerCase();
+        if (!trimmed || !trimmed.includes('@')) {
+            setEmailMessage({ type: 'error', text: 'Please enter a valid email address.' });
+            return;
+        }
+
+        setEmailSaving(true);
+        setEmailMessage(null);
+
+        try {
+            await Promise.all([
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodeURIComponent(displayCompanyNumber)}`,
+                    {
+                        method: 'PATCH',
+                        headers: supabaseHeaders,
+                        body: JSON.stringify({ email: trimmed }),
+                    }
+                ),
+                fetch(
+                    `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(displayCompanyNumber)}`,
+                    {
+                        method: 'PATCH',
+                        headers: supabaseHeaders,
+                        body: JSON.stringify({ email: trimmed }),
+                    }
+                ),
+            ]);
+
+            const updatedSession = { ...clientSession, email: trimmed };
+            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(updatedSession));
+            setClientSession(updatedSession);
+            setCompanyRecord((prev) => (prev ? { ...prev, email: trimmed } : prev));
+            setIsEditingEmail(false);
+            setEmailMessage({ type: 'success', text: 'Notification email address updated.' });
+        } catch (err) {
+            console.error('[Update Email Error]', err);
+            setEmailMessage({ type: 'error', text: 'Could not update email address.' });
+        } finally {
+            setEmailSaving(false);
+        }
+    };
+
+    // ─── 5. In-Portal Password Update ───
+    const handleChangePasswordInPortal = async (e) => {
         e.preventDefault();
         setPwdMessage(null);
 
-        if (!currentPwd || !newPwd || !confirmNewPwd) {
-            setPwdMessage({ type: 'error', text: 'Please fill in all password fields.' });
-            return;
-        }
         if (newPwd.length < 6) {
-            setPwdMessage({ type: 'error', text: 'New password must be at least 6 characters long.' });
+            setPwdMessage({ type: 'error', text: 'New password must be at least 6 characters.' });
             return;
         }
         if (newPwd !== confirmNewPwd) {
@@ -925,1427 +1068,708 @@ export default function ClientApp() {
 
         setPwdSaving(true);
         try {
-            const currentHashed = await hashPassword(currentPwd);
-            const newHashed = await hashPassword(newPwd);
-
-            const checkRes = await fetch(
+            const currentHash = await hashPassword(currentPwd);
+            const verifyRes = await fetch(
                 `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                    clientSession.company_number
-                )}&email=eq.${encodeURIComponent(clientSession.email)}&select=id,password_hash&limit=1`,
+                    displayCompanyNumber
+                )}&email=eq.${encodeURIComponent(clientSession.email)}&select=password_hash&limit=1`,
+                { method: 'GET', headers: supabaseHeaders }
+            );
+            const verifyData = await verifyRes.json();
+            if (!Array.isArray(verifyData) || verifyData[0]?.password_hash !== currentHash) {
+                throw new Error('Current password is incorrect.');
+            }
+
+            const newHash = await hashPassword(newPwd);
+            const patchRes = await fetch(
+                `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
+                    displayCompanyNumber
+                )}&email=eq.${encodeURIComponent(clientSession.email)}`,
                 {
-                    method: 'GET',
+                    method: 'PATCH',
                     headers: supabaseHeaders,
+                    body: JSON.stringify({ password_hash: newHash }),
                 }
             );
 
-            if (!checkRes.ok) throw new Error('Unable to verify current password.');
-            const users = await checkRes.json();
-
-            if (!Array.isArray(users) || users.length === 0 || users[0].password_hash !== currentHashed) {
-                setPwdMessage({ type: 'error', text: 'Current password is incorrect.' });
-                return;
-            }
-
-            const updateRes = await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${users[0].id}`, {
-                method: 'PATCH',
-                headers: supabaseHeaders,
-                body: JSON.stringify({ password_hash: newHashed }),
-            });
-
-            if (!updateRes.ok) throw new Error(`Failed to update password (${updateRes.status}).`);
+            if (!patchRes.ok) throw new Error('Failed to update password.');
 
             setCurrentPwd('');
             setNewPwd('');
             setConfirmNewPwd('');
-            setPwdMessage({ type: 'success', text: 'Your password has been updated.' });
+            setPwdMessage({ type: 'success', text: 'Password updated successfully.' });
         } catch (err) {
-            console.error('[In-Portal Password Change Error]', err);
             setPwdMessage({ type: 'error', text: err.message || 'Could not update password.' });
         } finally {
             setPwdSaving(false);
         }
     };
 
-    // ─── Fetch all client portal data (including saved Veriff verifications) ───
-    const loadClientData = async (companyNumber) => {
-        if (!companyNumber) return;
-        setLoading(true);
-        setError(null);
-
-        const chHeaders = {
-            Authorization: 'Basic ' + btoa(`${CH_API_KEY}:`),
-            Accept: 'application/json',
-        };
-
-        const encodedNum = encodeURIComponent(companyNumber.trim().toUpperCase());
-
-        try {
-            const [
-                dbCompanyRes,
-                dbHistoryRes,
-                dbChargesRes,
-                dbVerificationsRes,
-                chProfileRes,
-                chOfficersRes,
-            ] = await Promise.allSettled([
-                fetch(`${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodedNum}&select=*&limit=1`, {
-                    method: 'GET',
-                    headers: supabaseHeaders,
-                }),
-                fetch(`${SUPABASE_URL}/rest/v1/confirmation_statements?company_number=eq.${encodedNum}&select=*&order=filed_date.desc`, {
-                    method: 'GET',
-                    headers: supabaseHeaders,
-                }),
-                fetch(`${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=*&limit=1`, {
-                    method: 'GET',
-                    headers: supabaseHeaders,
-                }),
-                fetch(`${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodedNum}&select=director_name,status,updated_at&order=updated_at.desc`, {
-                    method: 'GET',
-                    headers: supabaseHeaders,
-                }),
-                fetch(`${CH_API_BASE}/company/${encodedNum}`, { headers: chHeaders }),
-                fetch(`${CH_API_BASE}/company/${encodedNum}/officers`, { headers: chHeaders }),
-            ]);
-
-            if (dbCompanyRes.status === 'fulfilled' && dbCompanyRes.value.ok) {
-                const dbCompanies = await dbCompanyRes.value.json();
-                if (Array.isArray(dbCompanies) && dbCompanies.length > 0) {
-                    setCompanyRecord(dbCompanies[0]);
-                    setEmailInput(dbCompanies[0].email || clientSession?.email || '');
-                }
-            }
-
-            if (dbHistoryRes.status === 'fulfilled' && dbHistoryRes.value.ok) {
-                const historyData = await dbHistoryRes.value.json();
-                setFilingHistory(Array.isArray(historyData) ? historyData : []);
-            } else {
-                setFilingHistory([]);
-            }
-
-            if (dbChargesRes.status === 'fulfilled' && dbChargesRes.value.ok) {
-                const chargesData = await dbChargesRes.value.json();
-                if (Array.isArray(chargesData) && chargesData.length > 0) {
-                    setServiceFee(chargesData[0].fee);
-                }
-            }
-
-            if (dbVerificationsRes.status === 'fulfilled' && dbVerificationsRes.value.ok) {
-                const verificationsData = await dbVerificationsRes.value.json();
-                if (Array.isArray(verificationsData)) {
-                    const statusMap = {};
-                    for (const row of verificationsData) {
-                        if (!row.director_name) continue;
-                        const mapped = mapDbVeriffStatus(row.status);
-                        if (statusMap[row.director_name] === 'verified') continue;
-                        if (!statusMap[row.director_name] || mapped === 'verified') {
-                            statusMap[row.director_name] = mapped;
-                        }
-                    }
-                    setVeriffStatus(statusMap);
-                }
-            }
-
-            if (chProfileRes.status === 'fulfilled' && chProfileRes.value.ok) {
-                const contentType = chProfileRes.value.headers.get('content-type') || '';
-                if (contentType.includes('application/json')) {
-                    const profileData = await chProfileRes.value.json();
-                    setChProfile(profileData);
-                }
-            }
-
-            if (chOfficersRes.status === 'fulfilled' && chOfficersRes.value.ok) {
-                const contentType = chOfficersRes.value.headers.get('content-type') || '';
-                if (contentType.includes('application/json')) {
-                    const officersData = await chOfficersRes.value.json();
-                    const activeDirectors = (officersData.items || [])
-                        .filter(
-                            (officer) =>
-                                !officer.resigned_on &&
-                                (officer.officer_role || '').toLowerCase().includes('director')
-                        )
-                        .map((officer) => ({
-                            name: formatOfficerName(officer.name),
-                            role: formatStatus(officer.officer_role),
-                            appointed_on: officer.appointed_on,
-                            nationality: officer.nationality || null,
-                            occupation: officer.occupation || null,
-                        }));
-                    setDirectors(activeDirectors);
-                }
-            }
-        } catch (err) {
-            console.error('[Client Portal Load Error]', err);
-            setError('An error occurred while loading your company details.');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        if (clientSession?.company_number) {
-            loadClientData(clientSession.company_number);
-        }
-    }, [clientSession]);
-
-    // ─── Approve Confirmation Statement Filing ───
-    const handleApproveFiling = async () => {
-        if (!displayCompanyNumber) return;
-
-        setApprovalLoading(true);
-        setApprovalMessage(null);
-
-        try {
-            const todayIso = new Date().toISOString().split('T')[0];
-            const statementDate =
-                chProfile?.confirmation_statement?.next_made_up_to ||
-                nextStatementDue ||
-                todayIso;
-
-            const payload = {
-                company_number: displayCompanyNumber,
-                filed_date: todayIso,
-                statement_date: statementDate,
-                status: 'Approved',
-            };
-
-            const res = await fetch(`${SUPABASE_URL}/rest/v1/confirmation_statements`, {
-                method: 'POST',
-                headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                body: JSON.stringify(payload),
-            });
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(`Could not record filing approval (${res.status}): ${errText}`);
-            }
-
-            const inserted = await res.json();
-            if (Array.isArray(inserted) && inserted.length > 0) {
-                setFilingHistory((prev) => [inserted[0], ...prev]);
-            } else {
-                await loadClientData(displayCompanyNumber);
-            }
-
-            setShowFilingSteps(true);
-            setApprovalMessage({
-                type: 'success',
-                text: 'Filing approved! Please complete Step 1 below to pay for your confirmation statement filing.',
-            });
-        } catch (err) {
-            console.error('[Approve Filing Error]', err);
-            setApprovalMessage({
-                type: 'error',
-                text: err.message || 'Could not approve filing. Please try again.',
-            });
-        } finally {
-            setApprovalLoading(false);
-        }
-    };
-
-    // ─── Handle Client Logout ───
+    // ─── Logout ───
     const handleLogout = () => {
-        if (veriffFrameRef.current) {
-            veriffFrameRef.current.close();
-            veriffFrameRef.current = null;
-        }
         localStorage.removeItem(CLIENT_STORAGE_KEY);
         setClientSession(null);
         setCompanyRecord(null);
         setChProfile(null);
         setDirectors([]);
         setFilingHistory([]);
-        setServiceFee(null);
-        setVeriffStatus({});
-        setVeriffMessage(null);
-        setCs01Confirmed(false);
-        setCs01FilingMessage(null);
-        setShowFilingSteps(false);
-        setPaymentMessage(null);
-        setPaymentCompleted(false);
-        transactionRecordedRef.current = false;
-        setView('company');
-        setMobileMenuOpen(false);
-        setError(null);
-        setEmailMessage(null);
-        setPwdMessage(null);
-        setApprovalMessage(null);
-        setIsEditingEmail(false);
+        setPasswordInput('');
+        setConfirmPasswordInput('');
         setAuthError(null);
         setAuthSuccess(null);
     };
 
-    // ─── Update Registered Email in Supabase ───
-    const handleSaveEmail = async (e) => {
-        e.preventDefault();
-        if (!companyRecord?.id) return;
-
-        const cleanedEmail = emailInput.trim().toLowerCase();
-        if (!cleanedEmail || !cleanedEmail.includes('@')) {
-            setEmailMessage({ type: 'error', text: 'Please enter a valid email address.' });
-            return;
-        }
-
-        setEmailSaving(true);
-        setEmailMessage(null);
-
-        try {
-            const res = await fetch(`${SUPABASE_URL}/rest/v1/companies?id=eq.${companyRecord.id}`, {
-                method: 'PATCH',
-                headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                body: JSON.stringify({ email: cleanedEmail }),
-            });
-
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(`Failed to update email (${res.status}): ${errText}`);
-            }
-
-            const updated = await res.json();
-            const updatedRecord =
-                Array.isArray(updated) && updated.length > 0
-                    ? updated[0]
-                    : { ...companyRecord, email: cleanedEmail };
-
-            setCompanyRecord(updatedRecord);
-            setIsEditingEmail(false);
-            setEmailMessage({ type: 'success', text: 'Notification email address updated.' });
-        } catch (err) {
-            console.error('[Email Update Error]', err);
-            setEmailMessage({ type: 'error', text: err.message || 'Could not update email address.' });
-        } finally {
-            setEmailSaving(false);
-        }
-    };
-
-    const handleViewChange = (newView) => {
-        setView(newView);
-        setMobileMenuOpen(false);
-        setEmailMessage(null);
-        setPwdMessage(null);
-        setVeriffMessage(null);
-        setCs01FilingMessage(null);
-    };
-
-    // ─── AUTH / LOGIN / FIRST VISIT / PASSWORD RESET SCREEN ───
+    // =========================================================================
+    // AUTHENTICATION GATE UI (MATCHES CLEAN LIGHT SAAS DESIGN)
+    // =========================================================================
     if (!clientSession) {
         return (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: '#030511', margin: 0, fontFamily: 'Segoe UI, sans-serif', overflowX: 'hidden' }}>
-                <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: isMobile ? '24px 16px' : '40px 20px', boxSizing: 'border-box' }}>
-                    <div style={{ width: '100%', maxWidth: '440px', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '24px 20px' : '32px', boxSizing: 'border-box' }}>
-                        <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.8rem', marginTop: 0, marginBottom: '8px', textAlign: 'center' }}>
-                            Client Portal
-                        </h1>
+            <div className="cf-portal-root">
+                <PortalStyles />
+                <header className="cf-navbar">
+                    <div className="cf-nav-inner">
+                        <BrandLogo />
+                        <a href="/info" className="cf-btn cf-btn-secondary">
+                            ← Back to Overview
+                        </a>
+                    </div>
+                </header>
 
-                        {authMode === 'missingParams' ? (
-                            <div style={{ textAlign: 'center', marginTop: '16px' }}>
-                                <p style={{ color: '#ff6b6b', fontSize: '0.95rem', marginBottom: '12px' }}>
-                                    Missing required access link parameters.
-                                </p>
-                                <p style={{ color: '#a0a4b8', fontSize: '0.88rem', lineHeight: 1.5, margin: 0 }}>
-                                    Please use the link provided in your email, which includes your company number and email address.
+                <main className="cf-auth-wrapper">
+                    <div className="cf-auth-card">
+                        <div className="cf-pill-badge">
+                            <span className="cf-pill-dot" />
+                            Secure UK Client Filing Portal
+                        </div>
+
+                        {authMode === 'checking' && (
+                            <div className="cf-auth-body">
+                                <h1 className="cf-auth-title">Verifying Your Portal Link…</h1>
+                                <p className="cf-auth-subtitle">
+                                    Checking company credentials for <strong>{urlParams.companyNumber}</strong>.
                                 </p>
                             </div>
-                        ) : authMode === 'checking' ? (
-                            <p style={{ color: '#58a6ff', textAlign: 'center', margin: '24px 0' }}>
-                                Checking your account...
-                            </p>
-                        ) : (
-                            <>
-                                <p style={{ color: '#a0a4b8', fontSize: '0.95rem', marginTop: 0, marginBottom: '24px', textAlign: 'center' }}>
-                                    {authMode === 'firstVisit' && 'Welcome! Create a password to access your company portal.'}
-                                    {authMode === 'login' && 'Enter your password to sign in to your company portal.'}
-                                    {authMode === 'resetFromLogin' && 'Set a new password. A confirmation email will be sent to your address.'}
+                        )}
+
+                        {authMode === 'missingParams' && (
+                            <div className="cf-auth-body">
+                                <h1 className="cf-auth-title">Company Details Required</h1>
+                                <p className="cf-auth-subtitle">
+                                    Please enter your UK company number and email address on the info page to launch your client portal.
+                                </p>
+                                <a href="/info#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
+                                    Go to Company Lookup →
+                                </a>
+                            </div>
+                        )}
+
+                        {authMode === 'firstVisit' && (
+                            <form onSubmit={handleCreatePasswordAndLogin} className="cf-auth-body">
+                                <h1 className="cf-auth-title">Set Your Portal Password</h1>
+                                <p className="cf-auth-subtitle">
+                                    Create a password to review and approve the Confirmation Statement (CS01) for your company.
                                 </p>
 
-                                <form
-                                    onSubmit={
-                                        authMode === 'firstVisit'
-                                            ? handleCreatePasswordAndLogin
-                                            : authMode === 'resetFromLogin'
-                                                ? handleResetPasswordFromLogin
-                                                : handleLogin
-                                    }
-                                    style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
-                                >
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="lockedCompanyNumber" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                            Company Number
-                                        </label>
-                                        <input
-                                            id="lockedCompanyNumber"
-                                            type="text"
-                                            value={urlParams.companyNumber}
-                                            readOnly
-                                            disabled
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#090c1a', color: '#a0a4b8', cursor: 'not-allowed', outline: 'none' }}
-                                        />
+                                <div className="cf-locked-meta">
+                                    <div>
+                                        <span className="cf-meta-label">Company Number</span>
+                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
                                     </div>
-
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="lockedEmail" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                            Email Address
-                                        </label>
-                                        <input
-                                            id="lockedEmail"
-                                            type="email"
-                                            value={urlParams.email}
-                                            readOnly
-                                            disabled
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#090c1a', color: '#a0a4b8', cursor: 'not-allowed', outline: 'none' }}
-                                        />
+                                    <div>
+                                        <span className="cf-meta-label">Registered Email</span>
+                                        <span className="cf-meta-val">{urlParams.email}</span>
                                     </div>
+                                </div>
 
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="clientPassword" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                            {authMode === 'firstVisit'
-                                                ? 'Create Password'
-                                                : authMode === 'resetFromLogin'
-                                                    ? 'New Password'
-                                                    : 'Password'}
-                                        </label>
-                                        <input
-                                            id="clientPassword"
-                                            type="password"
-                                            value={passwordInput}
-                                            onChange={(e) => setPasswordInput(e.target.value)}
-                                            placeholder="••••••••"
-                                            autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
-                                            required
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
+                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
+
+                                <div className="cf-field">
+                                    <label htmlFor="new-password">Create Password (min. 6 characters)</label>
+                                    <input
+                                        id="new-password"
+                                        type="password"
+                                        required
+                                        minLength={6}
+                                        value={passwordInput}
+                                        onChange={(e) => setPasswordInput(e.target.value)}
+                                        placeholder="••••••••"
+                                        className="cf-input"
+                                    />
+                                </div>
+
+                                <div className="cf-field">
+                                    <label htmlFor="confirm-password">Confirm Password</label>
+                                    <input
+                                        id="confirm-password"
+                                        type="password"
+                                        required
+                                        minLength={6}
+                                        value={confirmPasswordInput}
+                                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                                        placeholder="••••••••"
+                                        className="cf-input"
+                                    />
+                                </div>
+
+                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
+                                    {authLoading ? 'Creating Account…' : 'Create Password & Enter Portal →'}
+                                </button>
+                            </form>
+                        )}
+
+                        {authMode === 'login' && (
+                            <form onSubmit={handleLogin} className="cf-auth-body">
+                                <h1 className="cf-auth-title">Sign In to Client Portal</h1>
+                                <p className="cf-auth-subtitle">
+                                    Enter your password to manage your UK Confirmation Statement filing.
+                                </p>
+
+                                <div className="cf-locked-meta">
+                                    <div>
+                                        <span className="cf-meta-label">Company Number</span>
+                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
                                     </div>
+                                    <div>
+                                        <span className="cf-meta-label">Email</span>
+                                        <span className="cf-meta-val">{urlParams.email}</span>
+                                    </div>
+                                </div>
 
-                                    {(authMode === 'firstVisit' || authMode === 'resetFromLogin') && (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                            <label htmlFor="confirmPassword" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                                Confirm Password
-                                            </label>
-                                            <input
-                                                id="confirmPassword"
-                                                type="password"
-                                                value={confirmPasswordInput}
-                                                onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                                                placeholder="••••••••"
-                                                autoComplete="new-password"
-                                                required
-                                                style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                            />
-                                        </div>
-                                    )}
+                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
+                                {authSuccess && <div className="cf-banner cf-banner-success">{authSuccess}</div>}
 
-                                    {authError && (
-                                        <p style={{ color: '#ff6b6b', fontSize: '0.9rem', margin: 0, textAlign: 'center' }}>
-                                            {authError}
-                                        </p>
-                                    )}
+                                <div className="cf-field">
+                                    <label htmlFor="login-password">Password</label>
+                                    <input
+                                        id="login-password"
+                                        type="password"
+                                        required
+                                        value={passwordInput}
+                                        onChange={(e) => setPasswordInput(e.target.value)}
+                                        placeholder="Enter your password"
+                                        className="cf-input"
+                                    />
+                                </div>
 
-                                    {authSuccess && (
-                                        <p style={{ color: '#4ade80', fontSize: '0.9rem', margin: 0, textAlign: 'center' }}>
-                                            {authSuccess}
-                                        </p>
-                                    )}
+                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
+                                    {authLoading ? 'Signing In…' : 'Sign In to Portal →'}
+                                </button>
 
+                                <div className="cf-auth-footer-links">
                                     <button
-                                        type="submit"
-                                        disabled={authLoading}
-                                        style={{ marginTop: '8px', width: '100%', padding: '12px 24px', fontSize: '1rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: authLoading ? 'not-allowed' : 'pointer', opacity: authLoading ? 0.6 : 1 }}
+                                        type="button"
+                                        onClick={() => {
+                                            setAuthError(null);
+                                            setAuthSuccess(null);
+                                            setPasswordInput('');
+                                            setConfirmPasswordInput('');
+                                            setAuthMode('resetFromLogin');
+                                        }}
+                                        className="cf-link-btn"
                                     >
-                                        {authLoading
-                                            ? 'Please wait...'
-                                            : authMode === 'firstVisit'
-                                                ? 'Create Password & Sign In'
-                                                : authMode === 'resetFromLogin'
-                                                    ? 'Update Password & Notify Email'
-                                                    : 'Sign In'}
+                                        Forgot or reset password?
                                     </button>
-                                </form>
+                                </div>
+                            </form>
+                        )}
 
-                                {authMode === 'login' && (
-                                    <div style={{ textAlign: 'center', marginTop: '18px' }}>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setAuthMode('resetFromLogin');
-                                                setPasswordInput('');
-                                                setConfirmPasswordInput('');
-                                                setAuthError(null);
-                                                setAuthSuccess(null);
-                                            }}
-                                            style={{ background: 'none', border: 'none', color: '#58a6ff', fontSize: '0.9rem', cursor: 'pointer', textDecoration: 'underline' }}
-                                        >
-                                            Change password
-                                        </button>
-                                    </div>
-                                )}
+                        {authMode === 'resetFromLogin' && (
+                            <form onSubmit={handleResetPasswordFromLogin} className="cf-auth-body">
+                                <h1 className="cf-auth-title">Reset Portal Password</h1>
+                                <p className="cf-auth-subtitle">
+                                    Set a new password for <strong>{urlParams.companyNumber}</strong>. An email confirmation will be sent to <strong>{urlParams.email}</strong>.
+                                </p>
 
-                                {authMode === 'resetFromLogin' && (
-                                    <div style={{ textAlign: 'center', marginTop: '18px' }}>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setAuthMode('login');
-                                                setPasswordInput('');
-                                                setConfirmPasswordInput('');
-                                                setAuthError(null);
-                                                setAuthSuccess(null);
-                                            }}
-                                            style={{ background: 'none', border: 'none', color: '#a0a4b8', fontSize: '0.9rem', cursor: 'pointer', textDecoration: 'underline' }}
-                                        >
-                                            ← Back to Sign In
-                                        </button>
-                                    </div>
-                                )}
-                            </>
+                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
+
+                                <div className="cf-field">
+                                    <label htmlFor="reset-password">New Password</label>
+                                    <input
+                                        id="reset-password"
+                                        type="password"
+                                        required
+                                        minLength={6}
+                                        value={passwordInput}
+                                        onChange={(e) => setPasswordInput(e.target.value)}
+                                        placeholder="At least 6 characters"
+                                        className="cf-input"
+                                    />
+                                </div>
+
+                                <div className="cf-field">
+                                    <label htmlFor="reset-confirm">Confirm New Password</label>
+                                    <input
+                                        id="reset-confirm"
+                                        type="password"
+                                        required
+                                        minLength={6}
+                                        value={confirmPasswordInput}
+                                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                                        placeholder="Repeat new password"
+                                        className="cf-input"
+                                    />
+                                </div>
+
+                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
+                                    {authLoading ? 'Updating Password…' : 'Update Password'}
+                                </button>
+
+                                <div className="cf-auth-footer-links">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setAuthError(null);
+                                            setAuthMode('login');
+                                        }}
+                                        className="cf-link-btn"
+                                    >
+                                        ← Back to Sign In
+                                    </button>
+                                </div>
+                            </form>
                         )}
                     </div>
-                </div>
-
-                {/* FOOTER */}
-                <footer style={{ borderTop: '1px solid #1a1c2e', padding: '24px 20px', textAlign: 'center', backgroundColor: '#030511', color: '#a0a4b8', fontSize: '0.9rem' }}>
-                    <p style={{ margin: '0 0 8px 0' }}>NOIRSOFT LTD &bull; Registration number 15337702</p>
-                    <p style={{ margin: 0 }}>Email: <a href="mailto:Sales@NoirSoft.net" style={{ color: '#58a6ff', textDecoration: 'none' }}>Sales@NoirSoft.net</a></p>
-                </footer>
+                </main>
             </div>
         );
     }
 
-    // ─── MAIN CLIENT PORTAL ───
+    // =========================================================================
+    // AUTHENTICATED CLIENT PORTAL UI
+    // =========================================================================
+    const navItems = [
+        { id: 'company', label: 'Company Overview' },
+        { id: 'preparation', label: 'File CS01 Statement' },
+        { id: 'directors', label: `Directors (${directors.length})` },
+        { id: 'history', label: `Filing History (${filingHistory.length})` },
+        { id: 'password', label: 'Account & Security' },
+    ];
+
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: '#030511', margin: 0, fontFamily: 'Segoe UI, sans-serif', overflowX: 'hidden' }}>
+        <div className="cf-portal-root">
+            <PortalStyles />
 
-            {/* MOBILE TOP BAR */}
-            {isMobile && (
-                <header style={{ width: '100%', backgroundColor: '#030511', borderBottom: '1px solid #1a1c2e', boxSizing: 'border-box' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 16px' }}>
-                        <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>Client Portal</h2>
-                        <button
-                            type="button"
-                            onClick={() => setMobileMenuOpen((prev) => !prev)}
-                            aria-label="Toggle navigation menu"
-                            style={{ padding: '8px 12px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer' }}
-                        >
-                            {mobileMenuOpen ? '✕ Close' : '☰ Menu'}
-                        </button>
-                    </div>
+            {/* Top White Navigation Bar */}
+            <header className="cf-navbar">
+                <div className="cf-nav-inner">
+                    <BrandLogo />
 
-                    {mobileMenuOpen && (
-                        <nav style={{ padding: '12px 16px 20px 16px', borderTop: '1px solid #1a1c2e', backgroundColor: '#0d1020', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                            <button onClick={() => handleViewChange('company')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'company' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'company' ? 600 : 400 }}>Company details</button>
-                            <button onClick={() => handleViewChange('directors')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'directors' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'directors' ? 600 : 400 }}>Directors &amp; email</button>
-                            <button onClick={() => handleViewChange('preparation')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'preparation' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'preparation' ? 600 : 400 }}>CS01 preparation &amp; filing</button>
-                            <button onClick={() => handleViewChange('history')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'history' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'history' ? 600 : 400 }}>Confirmation statement history</button>
-                            <button onClick={() => handleViewChange('password')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'password' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'password' ? 600 : 400 }}>Change password</button>
-
-                            <div style={{ paddingTop: '14px', borderTop: '1px solid #1a1c2e', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                                <p style={{ margin: 0, color: '#a0a4b8', fontSize: '0.85rem', wordBreak: 'break-word' }}>
-                                    Company No: <strong style={{ color: '#ffffff' }}>{displayCompanyNumber}</strong>
-                                </p>
+                    {/* Desktop Pill Navigation */}
+                    {!isMobile && (
+                        <nav className="cf-nav-links" aria-label="Portal Navigation">
+                            {navItems.map((item) => (
                                 <button
-                                    onClick={handleLogout}
-                                    style={{ padding: '8px 14px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ff6b6b', cursor: 'pointer' }}
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => setView(item.id)}
+                                    className={`cf-nav-pill ${view === item.id ? 'active' : ''}`}
                                 >
-                                    Sign out
+                                    {item.label}
                                 </button>
-                            </div>
+                            ))}
                         </nav>
                     )}
-                </header>
-            )}
 
-            <div style={{ display: 'flex', flex: 1, flexDirection: isMobile ? 'column' : 'row' }}>
+                    {/* Right Action Buttons */}
+                    <div className="cf-nav-actions">
+                        {!isMobile && (
+                            <button
+                                type="button"
+                                onClick={() => loadClientData(displayCompanyNumber)}
+                                className="cf-btn cf-btn-secondary"
+                                disabled={loading}
+                            >
+                                {loading ? 'Syncing…' : 'Refresh Data'}
+                            </button>
+                        )}
+                        <button type="button" onClick={handleLogout} className="cf-btn cf-btn-danger-soft">
+                            Logout
+                        </button>
 
-                {/* DESKTOP SIDEBAR */}
-                {!isMobile && (
-                    <div style={{ width: '250px', flexShrink: 0, padding: '40px 20px', backgroundColor: '#030511', borderRight: '1px solid #1a1c2e', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '20px', boxSizing: 'border-box' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <h2 style={{ color: '#ffffff', fontSize: '1.2rem', marginTop: 0, marginBottom: '10px' }}>Client Portal</h2>
-                            <button onClick={() => handleViewChange('company')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'company' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'company' ? 600 : 400 }}>Company details</button>
-                            <button onClick={() => handleViewChange('directors')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'directors' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'directors' ? 600 : 400 }}>Directors &amp; email</button>
-                            <button onClick={() => handleViewChange('preparation')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'preparation' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'preparation' ? 600 : 400 }}>CS01 preparation &amp; filing</button>
-                            <button onClick={() => handleViewChange('history')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'history' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'history' ? 600 : 400 }}>Confirmation statement history</button>
-                            <button onClick={() => handleViewChange('password')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'password' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'password' ? 600 : 400 }}>Change password</button>
+                        {isMobile && (
+                            <button
+                                type="button"
+                                onClick={() => setMobileMenuOpen((o) => !o)}
+                                className="cf-btn cf-btn-secondary"
+                                aria-label="Toggle Menu"
+                            >
+                                {mobileMenuOpen ? '✕' : '☰'}
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                {/* Mobile Drawer */}
+                {isMobile && mobileMenuOpen && (
+                    <div className="cf-mobile-drawer">
+                        {navItems.map((item) => (
+                            <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                    setView(item.id);
+                                    setMobileMenuOpen(false);
+                                }}
+                                className={`cf-mobile-nav-item ${view === item.id ? 'active' : ''}`}
+                            >
+                                {item.label}
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </header>
+
+            <main className="cf-main-container">
+                {/* Company Header Banner */}
+                <section className="cf-company-hero">
+                    <div>
+                        <div className="cf-pill-badge">
+                            <span className="cf-pill-dot" />
+                            Company No. {displayCompanyNumber} • {formatStatus(chProfile?.company_status || 'active')}
+                        </div>
+                        <h1 className="cf-company-title">{displayCompanyName}</h1>
+                        <p className="cf-company-sub">
+                            Registered Office: {formatAddress(chProfile?.registered_office_address)}
+                        </p>
+                    </div>
+
+                    <div className="cf-hero-cta-group">
+                        {!isFiled ? (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setShowFilingSteps(true);
+                                    setView('preparation');
+                                }}
+                                className="cf-btn cf-btn-emerald"
+                            >
+                                File Confirmation Statement (£{displayFee}) →
+                            </button>
+                        ) : (
+                            <span className="cf-status-chip cf-status-green">✓ CS01 Filed &amp; Up to Date</span>
+                        )}
+                    </div>
+                </section>
+
+                {/* Global Alerts */}
+                {error && <div className="cf-banner cf-banner-error">{error}</div>}
+                {paymentMessage && (
+                    <div className={`cf-banner ${paymentMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                        {paymentMessage.text}
+                    </div>
+                )}
+                {veriffMessage && (
+                    <div className={`cf-banner ${veriffMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                        {veriffMessage.text}
+                    </div>
+                )}
+
+                {/* 3-Card Compliance KPI Row (Matches Screenshot KPI Cards) */}
+                <section className="cf-kpi-grid">
+                    {/* KPI 1: Confirmation Statement */}
+                    <div className="cf-kpi-card">
+                        <span className="cf-kpi-label">CONFIRMATION STATEMENT (CS01)</span>
+                        <div className={`cf-kpi-value ${overdue ? 'text-red' : dueSoon ? 'text-blue' : 'text-emerald'}`}>
+                            {formatDate(nextStatementDue)}
+                        </div>
+                        <p className="cf-kpi-hint">
+                            Made up to {formatDate(nextStatementMadeUpTo)} •{' '}
+                            {overdue ? 'Overdue' : dueSoon ? 'Due within 3 months' : 'In good standing'}
+                        </p>
+                    </div>
+
+                    {/* KPI 2: Annual Accounts */}
+                    <div className="cf-kpi-card">
+                        <span className="cf-kpi-label">ANNUAL ACCOUNTS DUE</span>
+                        <div className={`cf-kpi-value ${accountsOverdue ? 'text-red' : accountsDueSoon ? 'text-blue' : 'text-slate'}`}>
+                            {formatDate(nextAccountsDue)}
+                        </div>
+                        <p className="cf-kpi-hint">
+                            Period ending {formatDate(nextAccountsMadeUpTo)}
+                            {lastAccountsMadeUpTo ? ` (Last: ${formatDate(lastAccountsMadeUpTo)})` : ''}
+                        </p>
+                    </div>
+
+                    {/* KPI 3: Estimated Corporation Tax */}
+                    <div className="cf-kpi-card">
+                        <span className="cf-kpi-label">EST. CORPORATION TAX PAYMENT</span>
+                        <div className={`cf-kpi-value ${corpTaxOverdue ? 'text-red' : corpTaxDueSoon ? 'text-blue' : 'text-slate'}`}>
+                            {formatDate(estCorpTaxPaymentDue)}
+                        </div>
+                        <p className="cf-kpi-hint">
+                            CT600 Return est. due {formatDate(estCorpTaxReturnDue)}
+                        </p>
+                    </div>
+                </section>
+
+                {/* ============================================================= */}
+                {/* VIEW 1: COMPANY OVERVIEW                                      */}
+                {/* ============================================================= */}
+                {view === 'company' && (
+                    <div className="cf-content-stack">
+                        {/* Quick Filing Action Card */}
+                        <div className="cf-card cf-highlight-card">
+                            <div className="cf-card-split">
+                                <div>
+                                    <span className="cf-eyebrow text-blue">CS01 Filing &amp; Automated Reminders</span>
+                                    <h2 className="cf-card-title">
+                                        {isFiled
+                                            ? 'Your Confirmation Statement is Filed'
+                                            : 'Ready to Approve & File Your Confirmation Statement?'}
+                                    </h2>
+                                    <p className="cf-card-desc">
+                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details and submit online in under 2 minutes.
+                                    </p>
+                                </div>
+                                <div className="cf-card-actions">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowFilingSteps(true);
+                                            setView('preparation');
+                                        }}
+                                        className="cf-btn cf-btn-emerald"
+                                    >
+                                        {isFiled ? 'View Filing Details' : 'Start CS01 Review →'}
+                                    </button>
+                                </div>
+                            </div>
                         </div>
 
-                        <div style={{ paddingTop: '20px', borderTop: '1px solid #1a1c2e', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                            <p style={{ margin: 0, color: '#a0a4b8', fontSize: '0.85rem', wordBreak: 'break-word' }}>
-                                Signed in as<br />
-                                <strong style={{ color: '#ffffff' }}>{displayCompanyName}</strong><br />
-                                <span>{clientSession.email}</span>
-                            </p>
-                            <button
-                                onClick={handleLogout}
-                                style={{ padding: '10px 14px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ff6b6b', cursor: 'pointer', textAlign: 'center' }}
-                            >
-                                Sign out
-                            </button>
+                        {/* Two-Column Company Details Grid */}
+                        <div className="cf-two-col">
+                            {/* Registered Details */}
+                            <div className="cf-card">
+                                <div className="cf-card-header">
+                                    <h3 className="cf-card-title">Companies House Register</h3>
+                                    <span className="cf-status-chip cf-status-blue">Live Sync</span>
+                                </div>
+                                <dl className="cf-dl">
+                                    <div className="cf-dl-row">
+                                        <dt>Company Name</dt>
+                                        <dd>{displayCompanyName}</dd>
+                                    </div>
+                                    <div className="cf-dl-row">
+                                        <dt>Company Number</dt>
+                                        <dd>{displayCompanyNumber}</dd>
+                                    </div>
+                                    <div className="cf-dl-row">
+                                        <dt>Company Type</dt>
+                                        <dd>{formatStatus(chProfile?.type || 'ltd')}</dd>
+                                    </div>
+                                    <div className="cf-dl-row">
+                                        <dt>Incorporated On</dt>
+                                        <dd>{formatDate(chProfile?.date_of_creation)}</dd>
+                                    </div>
+                                    <div className="cf-dl-row">
+                                        <dt>SIC Codes</dt>
+                                        <dd>{(chProfile?.sic_codes || []).join(', ') || 'Not listed'}</dd>
+                                    </div>
+                                    <div className="cf-dl-row">
+                                        <dt>Registered Office</dt>
+                                        <dd>{formatAddress(chProfile?.registered_office_address)}</dd>
+                                    </div>
+                                </dl>
+                            </div>
+
+                            {/* Notification Email & Active Officers Summary */}
+                            <div className="cf-card">
+                                <div className="cf-card-header">
+                                    <h3 className="cf-card-title">Reminder Alerts &amp; Officers</h3>
+                                    <button
+                                        type="button"
+                                        onClick={() => setView('directors')}
+                                        className="cf-link-btn"
+                                    >
+                                        Manage Directors →
+                                    </button>
+                                </div>
+
+                                <div className="cf-email-box">
+                                    <div className="cf-email-box-top">
+                                        <span className="cf-meta-label">Deadline Alert Email</span>
+                                        {!isEditingEmail && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setIsEditingEmail(true);
+                                                    setEmailMessage(null);
+                                                }}
+                                                className="cf-link-btn"
+                                            >
+                                                Edit
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {!isEditingEmail ? (
+                                        <p className="cf-email-val">
+                                            {companyRecord?.email || clientSession?.email || 'No email set'}
+                                        </p>
+                                    ) : (
+                                        <form onSubmit={handleSaveEmail} className="cf-inline-form">
+                                            <input
+                                                type="email"
+                                                required
+                                                value={emailInput}
+                                                onChange={(e) => setEmailInput(e.target.value)}
+                                                className="cf-input"
+                                            />
+                                            <button type="submit" disabled={emailSaving} className="cf-btn cf-btn-emerald">
+                                                {emailSaving ? 'Saving…' : 'Save'}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsEditingEmail(false)}
+                                                className="cf-btn cf-btn-secondary"
+                                            >
+                                                Cancel
+                                            </button>
+                                        </form>
+                                    )}
+
+                                    {emailMessage && (
+                                        <p className={`cf-mini-msg ${emailMessage.type === 'success' ? 'text-emerald' : 'text-red'}`}>
+                                            {emailMessage.text}
+                                        </p>
+                                    )}
+                                </div>
+
+                                <div className="cf-officers-preview">
+                                    <span className="cf-meta-label" style={{ display: 'block', marginBottom: 10 }}>
+                                        Active Directors ({directors.length})
+                                    </span>
+                                    {directors.length === 0 ? (
+                                        <p className="cf-muted-text">No active officers loaded.</p>
+                                    ) : (
+                                        <ul className="cf-officer-list">
+                                            {directors.map((dir) => {
+                                                const st = veriffStatus[dir.name] || 'idle';
+                                                return (
+                                                    <li key={dir.name} className="cf-officer-item">
+                                                        <div>
+                                                            <strong>{dir.name}</strong>
+                                                            <span>{dir.role}</span>
+                                                        </div>
+                                                        <span
+                                                            className={`cf-status-chip ${st === 'verified'
+                                                                    ? 'cf-status-green'
+                                                                    : st === 'submitted'
+                                                                        ? 'cf-status-blue'
+                                                                        : 'cf-status-neutral'
+                                                                }`}
+                                                        >
+                                                            {st === 'verified'
+                                                                ? '✓ Verified'
+                                                                : st === 'submitted'
+                                                                    ? 'In Review'
+                                                                    : 'Unverified'}
+                                                        </span>
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    )}
+                                </div>
+                            </div>
                         </div>
                     </div>
                 )}
 
-                {/* MAIN CONTENT */}
-                <div style={{ flex: 1, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-start', alignItems: 'center', padding: isMobile ? '16px 16px 32px 16px' : '24px 32px 40px 32px', boxSizing: 'border-box' }}>
-
-                    {/* SUMMARY BAR */}
-                    <div style={{ width: '100%', maxWidth: '800px', marginBottom: '20px' }}>
-                        <div style={{
-                            width: '100%',
-                            display: 'grid',
-                            gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fit, minmax(140px, 1fr))',
-                            gap: '12px',
-                            backgroundColor: '#0d1020',
-                            border: '1px solid #1a1c2e',
-                            borderRadius: '10px',
-                            padding: '16px 20px',
-                            boxSizing: 'border-box',
-                        }}>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Next Statement Due</span>
-                                <span style={{ color: dueSoon ? '#ff6b6b' : '#58a6ff', fontSize: '1rem', fontWeight: 700 }}>
-                                    {loading ? '...' : formatDate(nextStatementDue)}
-                                </span>
+                {/* ============================================================= */}
+                {/* VIEW 2: CS01 PREPARATION & 4-STEP FILING WORKFLOW             */}
+                {/* ============================================================= */}
+                {view === 'preparation' && (
+                    <div className="cf-content-stack">
+                        {cs01FilingMessage && (
+                            <div className={`cf-banner ${cs01FilingMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                                {cs01FilingMessage.text}
                             </div>
+                        )}
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Annual Accounts Due</span>
-                                <span style={{ color: accountsDueSoon ? '#ff6b6b' : '#58a6ff', fontSize: '1rem', fontWeight: 700 }}>
-                                    {loading ? '...' : formatDate(nextAccountsDue)}
-                                </span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Est. Corp Tax Due</span>
-                                <span style={{ color: corpTaxDueSoon ? '#ff6b6b' : '#fbbf24', fontSize: '1rem', fontWeight: 700 }}>
-                                    {loading ? '...' : formatDate(estCorpTaxPaymentDue)}
-                                </span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Active Directors</span>
-                                <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 700 }}>
-                                    {loading ? '...' : directors.length}
-                                </span>
-                            </div>
-
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Filed via NoirSoft</span>
-                                <span style={{ color: '#4ade80', fontSize: '1rem', fontWeight: 700 }}>
-                                    {loading ? '...' : `${filingHistory.length} ${filingHistory.length === 1 ? 'Statement' : 'Statements'}`}
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* APPROVE FILING BANNER (SHOWN WHEN CONFIRMATION STATEMENT IS DUE) */}
-                    {!loading && dueSoon && (
-                        <div style={{
-                            width: '100%',
-                            maxWidth: '800px',
-                            marginBottom: '20px',
-                            backgroundColor: '#0d1020',
-                            border: `1px solid ${overdue ? '#e53e3e' : '#58a6ff'}`,
-                            borderRadius: '12px',
-                            padding: isMobile ? '16px' : '18px 24px',
-                            boxSizing: 'border-box',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '12px',
-                        }}>
-                            <div style={{
-                                display: 'flex',
-                                flexDirection: isMobile ? 'column' : 'row',
-                                justifyContent: 'space-between',
-                                alignItems: isMobile ? 'stretch' : 'center',
-                                gap: '14px',
-                            }}>
+                        {/* Step 1: Payment */}
+                        <div className="cf-card">
+                            <div className="cf-step-header">
+                                <div className="cf-step-title-group">
+                                    <span className={`cf-step-badge ${isPaid ? 'done' : ''}`}>1</span>
+                                    <div>
+                                        <h3 className="cf-card-title">Filing Fee Payment (£{displayFee})</h3>
+                                        <p className="cf-card-desc">
+                                            Includes the mandatory £50 Companies House statutory fee + £{Math.max(0, displayFee - 50)} filing &amp; automated reminder service.
+                                        </p>
+                                    </div>
+                                </div>
                                 <div>
-                                    <span style={{
-                                        color: overdue ? '#ff6b6b' : '#ffffff',
-                                        fontSize: '1.05rem',
-                                        fontWeight: 700,
-                                        display: 'block',
-                                        marginBottom: '4px',
-                                    }}>
-                                        {overdue
-                                            ? 'Confirmation statement overdue'
-                                            : 'Confirmation statement due'}
-                                    </span>
-                                    <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>
-                                        Due date: <strong style={{ color: '#ffffff' }}>{formatDate(nextStatementDue)}</strong>
-                                        <> &bull; Filing fee: <strong style={{ color: '#ffffff' }}>{formatCurrency(displayFee)}</strong></>
-                                        . Review your company and director details, then approve filing.
-                                    </span>
-                                </div>
-
-                                <button
-                                    type="button"
-                                    onClick={handleApproveFiling}
-                                    disabled={approvalLoading || alreadyApproved || isFiled}
-                                    style={{
-                                        padding: '12px 22px',
-                                        fontSize: '0.95rem',
-                                        fontWeight: 700,
-                                        borderRadius: '8px',
-                                        border: 'none',
-                                        backgroundColor: alreadyApproved || isFiled ? '#1f2937' : '#4ade80',
-                                        color: alreadyApproved || isFiled ? '#9ca3af' : '#030511',
-                                        cursor: approvalLoading || alreadyApproved || isFiled ? 'not-allowed' : 'pointer',
-                                        opacity: approvalLoading ? 0.6 : 1,
-                                        whiteSpace: 'nowrap',
-                                    }}
-                                >
-                                    {approvalLoading
-                                        ? 'Approving...'
-                                        : isFiled
-                                            ? '✓ Statement Filed'
-                                            : alreadyApproved
-                                                ? '✓ Filing Approved'
-                                                : 'Approve filing'}
-                                </button>
-                            </div>
-
-                            {approvalMessage && (
-                                <p style={{
-                                    color: approvalMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
-                                    fontSize: '0.9rem',
-                                    margin: 0,
-                                }}>
-                                    {approvalMessage.text}
-                                </p>
-                            )}
-                        </div>
-                    )}
-
-                    {/* 4-STEP FILING WORKFLOW (SHOWN AFTER CLICKING APPROVE FILING) */}
-                    {!loading && stepsVisible && (
-                        <div style={{
-                            width: '100%',
-                            maxWidth: '800px',
-                            marginBottom: '24px',
-                            backgroundColor: '#0d1020',
-                            border: '1px solid #1a1c2e',
-                            borderRadius: '12px',
-                            padding: isMobile ? '18px' : '24px',
-                            boxSizing: 'border-box',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '16px',
-                        }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                                <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>
-                                    Confirmation Statement Filing Steps
-                                </h2>
-                                <span style={{ padding: '4px 12px', borderRadius: '12px', backgroundColor: 'rgba(88, 166, 255, 0.15)', color: '#58a6ff', fontSize: '0.82rem', fontWeight: 600 }}>
-                                    Fee: {formatCurrency(displayFee)}
-                                </span>
-                            </div>
-
-                            {paymentMessage && (
-                                <p style={{
-                                    color: paymentMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
-                                    fontSize: '0.9rem',
-                                    margin: 0,
-                                    padding: '10px 14px',
-                                    borderRadius: '8px',
-                                    backgroundColor: '#030511',
-                                    border: `1px solid ${paymentMessage.type === 'success' ? '#4ade80' : '#e53e3e'}`,
-                                }}>
-                                    {paymentMessage.text}
-                                </p>
-                            )}
-
-                            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(2, 1fr)', gap: '12px' }}>
-                                {/* STEP 1: PAY FOR CONFIRMATION STATEMENT FILING */}
-                                <div style={{
-                                    padding: '16px',
-                                    borderRadius: '10px',
-                                    border: `1px solid ${isPaid ? '#4ade80' : '#58a6ff'}`,
-                                    backgroundColor: '#030511',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                    gap: '12px',
-                                }}>
-                                    <div>
-                                        <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                            Step 1
-                                        </span>
-                                        <h3 style={{ color: '#ffffff', fontSize: '1rem', margin: '4px 0 6px 0' }}>
-                                            Pay for confirmation statement filing
-                                        </h3>
-                                        <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            Secure card payment via <strong style={{ color: '#ffffff' }}>Stripe</strong> for {formatCurrency(displayFee)} to begin your CS01 filing.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e', flexWrap: 'wrap' }}>
-                                        <span style={{ color: isPaid ? '#4ade80' : '#fbbf24', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {isPaid ? '✓ Paid' : 'Payment Required'}
-                                        </span>
-                                        {!isPaid && (
-                                            <button
-                                                type="button"
-                                                onClick={handleStripePayment}
-                                                disabled={paymentLoading}
-                                                style={{
-                                                    padding: '8px 16px',
-                                                    fontSize: '0.85rem',
-                                                    fontWeight: 700,
-                                                    borderRadius: '8px',
-                                                    border: 'none',
-                                                    backgroundColor: '#635bff',
-                                                    color: '#ffffff',
-                                                    cursor: paymentLoading ? 'not-allowed' : 'pointer',
-                                                    opacity: paymentLoading ? 0.6 : 1,
-                                                }}
-                                            >
-                                                {paymentLoading ? 'Redirecting...' : `Pay ${formatCurrency(displayFee)} with Stripe`}
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-
-                                {/* STEP 2: DIRECTOR IDENTITY VERIFICATION */}
-                                <div style={{
-                                    padding: '16px',
-                                    borderRadius: '10px',
-                                    border: `1px solid ${anyVeriffVerified ? '#4ade80' : '#1a1c2e'}`,
-                                    backgroundColor: '#030511',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                    gap: '12px',
-                                }}>
-                                    <div>
-                                        <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                            Step 2
-                                        </span>
-                                        <h3 style={{ color: '#ffffff', fontSize: '1rem', margin: '4px 0 6px 0' }}>
-                                            Director identity verification
-                                        </h3>
-                                        <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            Powered by <strong style={{ color: '#ffffff' }}>Veriff</strong>. Complete director identity verification directly on this website.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e' }}>
-                                        <span style={{ color: anyVeriffVerified ? '#4ade80' : anyVeriffSubmitted ? '#58a6ff' : '#fbbf24', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {anyVeriffVerified ? '✓ Verified' : anyVeriffSubmitted ? 'Submitted' : 'Pending'}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleViewChange('directors')}
-                                            style={{ background: 'none', border: 'none', padding: 0, color: '#58a6ff', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
-                                        >
-                                            Verify directors →
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {/* STEP 3: CONFIRMATION STATEMENT PREPARATION */}
-                                <div style={{
-                                    padding: '16px',
-                                    borderRadius: '10px',
-                                    border: `1px solid ${isFiled ? '#4ade80' : '#1a1c2e'}`,
-                                    backgroundColor: '#030511',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                    gap: '12px',
-                                }}>
-                                    <div>
-                                        <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                            Step 3
-                                        </span>
-                                        <h3 style={{ color: '#ffffff', fontSize: '1rem', margin: '4px 0 6px 0' }}>
-                                            Confirmation statement preparation
-                                        </h3>
-                                        <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            Review your compiled CS01 details from Companies House ({formatDate(nextStatementMadeUpTo)}) and approve to file automatically.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e' }}>
-                                        <span style={{ color: isFiled ? '#4ade80' : '#58a6ff', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {isFiled ? '✓ Completed' : 'Ready for Review'}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleViewChange('preparation')}
-                                            style={{ background: 'none', border: 'none', padding: 0, color: '#58a6ff', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
-                                        >
-                                            {isFiled ? 'View summary →' : 'Review & file CS01 →'}
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {/* STEP 4: CONFIRMATION STATEMENT FILED */}
-                                <div style={{
-                                    padding: '16px',
-                                    borderRadius: '10px',
-                                    border: `1px solid ${isFiled ? '#4ade80' : '#1a1c2e'}`,
-                                    backgroundColor: '#030511',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    justifyContent: 'space-between',
-                                    gap: '12px',
-                                }}>
-                                    <div>
-                                        <span style={{ color: '#58a6ff', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                                            Step 4
-                                        </span>
-                                        <h3 style={{ color: '#ffffff', fontSize: '1rem', margin: '4px 0 6px 0' }}>
-                                            Confirmation statement filed
-                                        </h3>
-                                        <p style={{ color: '#a0a4b8', fontSize: '0.84rem', margin: 0, lineHeight: 1.45 }}>
-                                            Your confirmation statement is submitted automatically to Companies House with full filing confirmation.
-                                        </p>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '10px', borderTop: '1px solid #1a1c2e' }}>
-                                        <span style={{ color: isFiled ? '#4ade80' : '#a0a4b8', fontSize: '0.8rem', fontWeight: 600 }}>
-                                            {isFiled ? '✓ Filed' : 'Pending'}
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() => handleViewChange('history')}
-                                            style={{ background: 'none', border: 'none', padding: 0, color: '#58a6ff', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
-                                        >
-                                            View history →
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {loading && <p style={{ color: '#58a6ff', marginBottom: '20px' }}>Loading your company portal...</p>}
-                    {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px', marginBottom: '20px' }}>{error}</p>}
-
-                    {/* 1. COMPANY DETAILS */}
-                    {view === 'company' && !loading && (
-                        <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                                <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: 0 }}>Company details</h1>
-                                <button
-                                    type="button"
-                                    onClick={() => loadClientData(displayCompanyNumber)}
-                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: 'pointer' }}
-                                >
-                                    ↻ Refresh
-                                </button>
-                            </div>
-
-                            {/* COMPANY PROFILE CARD */}
-                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px', borderBottom: '1px solid #1a1c2e', paddingBottom: '16px' }}>
-                                    <div>
-                                        <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.25rem' : '1.45rem', margin: '0 0 6px 0', wordBreak: 'break-word' }}>
-                                            {displayCompanyName}
-                                        </h2>
-                                        <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
-                                            Company Number: <strong style={{ color: '#ffffff' }}>{displayCompanyNumber}</strong>
-                                        </p>
-                                    </div>
-                                    {chProfile?.company_status && (
-                                        <span style={{
-                                            padding: '5px 12px',
-                                            borderRadius: '12px',
-                                            backgroundColor: chProfile.company_status === 'active' ? 'rgba(74, 222, 128, 0.15)' : 'rgba(255, 107, 107, 0.15)',
-                                            color: chProfile.company_status === 'active' ? '#4ade80' : '#ff6b6b',
-                                            fontSize: '0.8rem',
-                                            fontWeight: 600,
-                                            textTransform: 'uppercase',
-                                        }}>
-                                            {formatStatus(chProfile.company_status)}
-                                        </span>
-                                    )}
-                                </div>
-
-                                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '16px' }}>
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Company Type</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem' }}>{formatStatus(chProfile?.type) || 'Not available'}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Date of Incorporation</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem' }}>{formatDate(chProfile?.date_of_creation)}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Next Confirmation Statement Due</span>
-                                        <span style={{ color: dueSoon ? '#ff6b6b' : '#ffffff', fontSize: '1rem', fontWeight: 600 }}>
-                                            {formatDate(nextStatementDue)}
-                                        </span>
-                                        {dueSoon && (
-                                            <span style={{ display: 'inline-block', marginLeft: '8px', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.72rem', fontWeight: 600 }}>
-                                                {overdue ? 'Overdue' : 'Due soon'}
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Last Statement Made Up To</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem' }}>{formatDate(chProfile?.confirmation_statement?.last_made_up_to)}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Next Annual Accounts Due</span>
-                                        <span style={{ color: accountsDueSoon ? '#ff6b6b' : '#ffffff', fontSize: '1rem', fontWeight: 600 }}>
-                                            {formatDate(nextAccountsDue)}
-                                        </span>
-                                        {accountsDueSoon && (
-                                            <span style={{ display: 'inline-block', marginLeft: '8px', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.72rem', fontWeight: 600 }}>
-                                                {accountsOverdue ? 'Overdue' : 'Due soon'}
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Next Accounts Made Up To</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem' }}>{formatDate(nextAccountsMadeUpTo)}</span>
-                                        {lastAccountsMadeUpTo && (
-                                            <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.78rem', marginTop: '2px' }}>
-                                                Last accounts made up to {formatDate(lastAccountsMadeUpTo)}
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Est. Corporation Tax Payment Due</span>
-                                        <span style={{ color: corpTaxDueSoon ? '#ff6b6b' : '#fbbf24', fontSize: '1rem', fontWeight: 600 }}>
-                                            {formatDate(estCorpTaxPaymentDue)}
-                                        </span>
-                                        {corpTaxDueSoon && (
-                                            <span style={{ display: 'inline-block', marginLeft: '8px', padding: '2px 8px', borderRadius: '10px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.72rem', fontWeight: 600 }}>
-                                                {corpTaxOverdue ? 'Overdue' : 'Due soon'}
-                                            </span>
-                                        )}
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Est. Company Tax Return (CT600) Due</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600 }}>
-                                            {formatDate(estCorpTaxReturnDue)}
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <p style={{ color: '#a0a4b8', fontSize: '0.78rem', margin: 0, lineHeight: 1.4 }}>
-                                    Corporation Tax dates are estimated from your Companies House accounting period end date (9 months and 1 day for payment; 12 months for CT600). Always confirm exact deadlines with HMRC, especially for your first accounting period or dormant companies.
-                                </p>
-
-                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '16px' }}>
-                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.85rem', marginBottom: '4px' }}>Registered Office Address</span>
-                                    <span style={{ color: '#ffffff', fontSize: '1rem', lineHeight: 1.5 }}>
-                                        {formatAddress(chProfile?.registered_office_address)}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* 2. DIRECTORS & EMAIL */}
-                    {view === 'directors' && !loading && (
-                        <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: 0 }}>Directors &amp; email address</h1>
-
-                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: isEditingEmail ? '16px' : '8px' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>Notification Email Address</h2>
-                                    {!isEditingEmail && companyRecord?.id && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setEmailInput(companyRecord?.email || clientSession.email || '');
-                                                setEmailMessage(null);
-                                                setIsEditingEmail(true);
-                                            }}
-                                            style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#58a6ff', cursor: 'pointer' }}
-                                        >
-                                            Edit Email
-                                        </button>
-                                    )}
-                                </div>
-
-                                <p style={{ color: '#a0a4b8', fontSize: '0.9rem', marginTop: 0, marginBottom: '14px' }}>
-                                    Automated confirmation statement reminders and filing approvals are sent to this address.
-                                </p>
-
-                                {!isEditingEmail ? (
-                                    <p style={{ color: '#ffffff', fontSize: '1.05rem', fontWeight: 600, margin: 0, wordBreak: 'break-word' }}>
-                                        {companyRecord?.email || clientSession.email}
-                                    </p>
-                                ) : (
-                                    <form onSubmit={handleSaveEmail} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px' }}>
-                                        <input
-                                            type="email"
-                                            value={emailInput}
-                                            onChange={(e) => setEmailInput(e.target.value)}
-                                            placeholder="Enter new email address"
-                                            required
-                                            style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '10px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
-                                        <button
-                                            type="submit"
-                                            disabled={emailSaving}
-                                            style={{ padding: '10px 18px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: emailSaving ? 'not-allowed' : 'pointer', opacity: emailSaving ? 0.6 : 1 }}
-                                        >
-                                            {emailSaving ? 'Saving...' : 'Save'}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setIsEditingEmail(false);
-                                                setEmailInput(companyRecord?.email || clientSession.email || '');
-                                                setEmailMessage(null);
-                                            }}
-                                            style={{ padding: '10px 16px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: '#a0a4b8', cursor: 'pointer' }}
-                                        >
-                                            Cancel
-                                        </button>
-                                    </form>
-                                )}
-
-                                {emailMessage && (
-                                    <p style={{ color: emailMessage.type === 'success' ? '#4ade80' : '#ff6b6b', fontSize: '0.9rem', marginTop: '12px', marginBottom: 0 }}>
-                                        {emailMessage.text}
-                                    </p>
-                                )}
-                            </div>
-
-                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>
-                                        Active {directors.length === 1 ? 'Director' : 'Directors'} (Companies House)
-                                    </h2>
-                                    <span style={{ color: '#a0a4b8', fontSize: '0.8rem' }}>
-                                        Identity verification by <strong style={{ color: '#ffffff' }}>Veriff</strong>
-                                    </span>
-                                </div>
-                                <p style={{ color: '#a0a4b8', fontSize: '0.88rem', marginTop: 0, marginBottom: '16px' }}>
-                                    Click below to open Veriff identity verification directly on this website—no mobile app required.
-                                </p>
-
-                                {veriffMessage && (
-                                    <p style={{
-                                        color: veriffMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
-                                        fontSize: '0.88rem',
-                                        marginTop: 0,
-                                        marginBottom: '14px',
-                                        padding: '10px 12px',
-                                        borderRadius: '8px',
-                                        backgroundColor: '#030511',
-                                        border: `1px solid ${veriffMessage.type === 'success' ? '#4ade80' : '#e53e3e'}`,
-                                    }}>
-                                        {veriffMessage.text}
-                                    </p>
-                                )}
-
-                                {directors.length === 0 ? (
-                                    <p style={{ color: '#a0a4b8', margin: 0 }}>No active directors found on Companies House.</p>
-                                ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                        {directors.map((director, idx) => {
-                                            const dStatus = veriffStatus[director.name] || 'idle';
-                                            return (
-                                                <div
-                                                    key={`${director.name}-${idx}`}
-                                                    style={{ padding: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', display: 'flex', flexDirection: 'column', gap: '10px' }}
-                                                >
-                                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                                                        <span style={{ color: '#ffffff', fontSize: '1.05rem', fontWeight: 600 }}>{director.name}</span>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                                            <span style={{ padding: '4px 10px', borderRadius: '12px', backgroundColor: 'rgba(88, 166, 255, 0.15)', color: '#58a6ff', fontSize: '0.78rem', fontWeight: 600 }}>
-                                                                {director.role}
-                                                            </span>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleStartVeriffVerification(director)}
-                                                                disabled={dStatus === 'loading' || dStatus === 'verified'}
-                                                                style={{
-                                                                    padding: '6px 12px',
-                                                                    fontSize: '0.8rem',
-                                                                    fontWeight: 600,
-                                                                    borderRadius: '8px',
-                                                                    border: 'none',
-                                                                    backgroundColor:
-                                                                        dStatus === 'verified' || dStatus === 'submitted'
-                                                                            ? '#1f2937'
-                                                                            : dStatus === 'declined'
-                                                                                ? '#e53e3e'
-                                                                                : '#58a6ff',
-                                                                    color:
-                                                                        dStatus === 'verified'
-                                                                            ? '#4ade80'
-                                                                            : dStatus === 'submitted'
-                                                                                ? '#58a6ff'
-                                                                                : dStatus === 'declined'
-                                                                                    ? '#ffffff'
-                                                                                    : '#030511',
-                                                                    cursor: dStatus === 'loading' || dStatus === 'verified' ? 'not-allowed' : 'pointer',
-                                                                    opacity: dStatus === 'loading' ? 0.6 : 1,
-                                                                }}
-                                                            >
-                                                                {dStatus === 'loading'
-                                                                    ? 'Starting Veriff...'
-                                                                    : dStatus === 'verified'
-                                                                        ? '✓ Verified'
-                                                                        : dStatus === 'submitted'
-                                                                            ? '✓ Submitted (Retry)'
-                                                                            : dStatus === 'declined'
-                                                                                ? 'Retry Verification (Veriff)'
-                                                                                : 'Verify ID (Veriff)'}
-                                                            </button>
-                                                        </div>
-                                                    </div>
-
-                                                    <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)', gap: '8px', fontSize: '0.88rem', color: '#a0a4b8' }}>
-                                                        <span>Appointed: <strong style={{ color: '#ffffff' }}>{formatDate(director.appointed_on)}</strong></span>
-                                                        {director.nationality && (
-                                                            <span>Nationality: <strong style={{ color: '#ffffff' }}>{director.nationality}</strong></span>
-                                                        )}
-                                                        {director.occupation && (
-                                                            <span>Occupation: <strong style={{ color: '#ffffff' }}>{director.occupation}</strong></span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* 3. CONFIRMATION STATEMENT (CS01) PREPARATION & AUTO-FILING */}
-                    {view === 'preparation' && !loading && (
-                        <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <div>
-                                <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: '0 0 8px 0' }}>
-                                    Confirmation Statement (CS01) Preparation
-                                </h1>
-                                <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
-                                    Review your company information below. Once you approve, your Confirmation Statement will be submitted automatically to Companies House.
-                                </p>
-                            </div>
-
-                            {/* PREPARED CS01 SUMMARY CARD */}
-                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', borderBottom: '1px solid #1a1c2e', paddingBottom: '14px' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>
-                                        Prepared CS01 Details
-                                    </h2>
-                                    <span style={{
-                                        padding: '4px 12px',
-                                        borderRadius: '12px',
-                                        fontSize: '0.78rem',
-                                        fontWeight: 600,
-                                        backgroundColor: isFiled ? 'rgba(74, 222, 128, 0.15)' : 'rgba(88, 166, 255, 0.15)',
-                                        color: isFiled ? '#4ade80' : '#58a6ff',
-                                    }}>
-                                        {isFiled ? '✓ Filed with Companies House' : 'Ready for Approval'}
-                                    </span>
-                                </div>
-
-                                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '16px' }}>
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Company Name</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{displayCompanyName}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Company Number</span>
-                                        <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{displayCompanyNumber}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Statement Date (Made Up To)</span>
-                                        <span style={{ color: '#58a6ff', fontSize: '1rem', fontWeight: 600 }}>{formatDate(nextStatementMadeUpTo)}</span>
-                                    </div>
-
-                                    <div>
-                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Filing Due Date</span>
-                                        <span style={{ color: dueSoon ? '#ff6b6b' : '#ffffff', fontSize: '1rem', fontWeight: 600 }}>{formatDate(nextStatementDue)}</span>
-                                    </div>
-                                </div>
-
-                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
-                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '4px' }}>Registered Office Address</span>
-                                    <span style={{ color: '#ffffff', fontSize: '0.98rem', lineHeight: 1.5 }}>
-                                        {formatAddress(chProfile?.registered_office_address)}
-                                    </span>
-                                </div>
-
-                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
-                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '6px' }}>SIC Codes (Nature of Business)</span>
-                                    {Array.isArray(chProfile?.sic_codes) && chProfile.sic_codes.length > 0 ? (
-                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                            {chProfile.sic_codes.map((code) => (
-                                                <span key={code} style={{ padding: '4px 10px', borderRadius: '8px', backgroundColor: '#030511', border: '1px solid #1a1c2e', color: '#ffffff', fontSize: '0.88rem', fontWeight: 600 }}>
-                                                    {code}
-                                                </span>
-                                            ))}
-                                        </div>
+                                    {isPaid ? (
+                                        <span className="cf-status-chip cf-status-green">✓ Paid (£{displayFee})</span>
                                     ) : (
-                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>None recorded on Companies House</span>
-                                    )}
-                                </div>
-
-                                <div style={{ borderTop: '1px solid #1a1c2e', paddingTop: '14px' }}>
-                                    <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.82rem', marginBottom: '8px' }}>
-                                        Active {directors.length === 1 ? 'Director' : 'Directors'} ({directors.length})
-                                    </span>
-                                    {directors.length === 0 ? (
-                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>No active directors found.</span>
-                                    ) : (
-                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                            {directors.map((d, idx) => {
-                                                const dStatus = veriffStatus[d.name] || 'idle';
-                                                return (
-                                                    <div key={`${d.name}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '10px 12px', borderRadius: '8px', backgroundColor: '#030511', border: '1px solid #1a1c2e' }}>
-                                                        <span style={{ color: '#ffffff', fontSize: '0.95rem', fontWeight: 600 }}>
-                                                            {d.name} <span style={{ color: '#a0a4b8', fontWeight: 400 }}>({d.role})</span>
-                                                        </span>
-                                                        <span style={{
-                                                            fontSize: '0.78rem',
-                                                            fontWeight: 600,
-                                                            color: dStatus === 'verified' ? '#4ade80' : dStatus === 'submitted' ? '#58a6ff' : '#fbbf24',
-                                                        }}>
-                                                            {dStatus === 'verified' ? '✓ ID Verified' : dStatus === 'submitted' ? 'ID Submitted' : 'ID Pending'}
-                                                        </span>
-                                                    </div>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-                                </div>
-
-                                {/* APPROVAL & AUTO-FILING FORM */}
-                                <form onSubmit={handleFileConfirmationStatement} style={{ borderTop: '1px solid #1a1c2e', paddingTop: '18px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: isFiled ? 'not-allowed' : 'pointer', color: '#ffffff', fontSize: '0.92rem', lineHeight: 1.45 }}>
-                                        <input
-                                            type="checkbox"
-                                            checked={cs01Confirmed || isFiled}
-                                            onChange={(e) => setCs01Confirmed(e.target.checked)}
-                                            disabled={isFiled || cs01FilingLoading}
-                                            style={{ marginTop: '3px', width: '16px', height: '16px', accentColor: '#4ade80' }}
-                                        />
-                                        <span>
-                                            I confirm that all information shown above is accurate and up to date as of {formatDate(nextStatementMadeUpTo)}, and I authorise NoirSoft Ltd to automatically file this Confirmation Statement (CS01) with Companies House.
-                                        </span>
-                                    </label>
-
-                                    {cs01FilingMessage && (
-                                        <p style={{
-                                            color: cs01FilingMessage.type === 'success' ? '#4ade80' : '#ff6b6b',
-                                            fontSize: '0.9rem',
-                                            margin: 0,
-                                            padding: '10px 14px',
-                                            borderRadius: '8px',
-                                            backgroundColor: '#030511',
-                                            border: `1px solid ${cs01FilingMessage.type === 'success' ? '#4ade80' : '#e53e3e'}`,
-                                        }}>
-                                            {cs01FilingMessage.text}
-                                        </p>
-                                    )}
-
-                                    <div>
                                         <button
-                                            type="submit"
-                                            disabled={cs01FilingLoading || isFiled}
-                                            style={{
-                                                padding: '13px 26px',
-                                                fontSize: '1rem',
-                                                fontWeight: 700,
-                                                borderRadius: '8px',
-                                                border: 'none',
-                                                backgroundColor: isFiled ? '#1f2937' : '#4ade80',
-                                                color: isFiled ? '#4ade80' : '#030511',
-                                                cursor: cs01FilingLoading || isFiled ? 'not-allowed' : 'pointer',
-                                                opacity: cs01FilingLoading ? 0.6 : 1,
-                                            }}
+                                            type="button"
+                                            onClick={handleStripePayment}
+                                            disabled={paymentLoading}
+                                            className="cf-btn cf-btn-emerald"
                                         >
-                                            {cs01FilingLoading
-                                                ? 'Filing with Companies House...'
-                                                : isFiled
-                                                    ? '✓ Confirmation Statement Filed'
-                                                    : 'Approve & File with Companies House'}
+                                            {paymentLoading ? 'Redirecting to Stripe…' : `Pay £${displayFee} Securely →`}
                                         </button>
-                                    </div>
-                                </form>
+                                    )}
+                                </div>
                             </div>
                         </div>
-                    )}
 
-                    {/* 4. CONFIRMATION STATEMENT HISTORY */}
-                    {view === 'history' && !loading && (
-                        <div style={{ width: '100%', maxWidth: '800px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <div>
-                                <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: '0 0 8px 0' }}>Confirmation statement history</h1>
-                                <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
-                                    Record of confirmation statements prepared and automatically filed on your behalf through NoirSoft Company Services.
-                                </p>
+                        {/* Step 2: Director Identity Verification (Veriff) */}
+                        <div className="cf-card">
+                            <div className="cf-step-header">
+                                <div className="cf-step-title-group">
+                                    <span className={`cf-step-badge ${anyVeriffVerified ? 'done' : ''}`}>2</span>
+                                    <div>
+                                        <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
+                                        <p className="cf-card-desc">
+                                            Complete quick UK Companies House ECCTA identity verification directly in-browser.
+                                        </p>
+                                    </div>
+                                </div>
+                                <div>
+                                    {anyVeriffVerified ? (
+                                        <span className="cf-status-chip cf-status-green">✓ Identity Verified</span>
+                                    ) : anyVeriffSubmitted ? (
+                                        <span className="cf-status-chip cf-status-blue">Submitted (Awaiting Review)</span>
+                                    ) : (
+                                        <span className="cf-status-chip cf-status-neutral">Pending</span>
+                                    )}
+                                </div>
                             </div>
 
-                            {filingHistory.length === 0 ? (
-                                <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: '28px 20px', textAlign: 'center', boxSizing: 'border-box' }}>
-                                    <p style={{ color: '#ffffff', fontSize: '1.05rem', marginTop: 0, marginBottom: '8px' }}>
-                                        No confirmation statements filed yet
-                                    </p>
-                                    <p style={{ color: '#a0a4b8', fontSize: '0.9rem', margin: 0 }}>
-                                        Once your confirmation statement is approved and automatically filed through our service, the date, reference number, and status will appear here.
-                                    </p>
-                                </div>
-                            ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                    {filingHistory.map((item) => {
-                                        const statusLower = (item.status || 'filed').toLowerCase();
-                                        const isCompleted = statusLower === 'filed' || statusLower === 'completed' || statusLower === 'accepted' || statusLower === 'approved';
-                                        const isFailed = statusLower === 'failed' || statusLower === 'rejected';
-
+                            {directors.length > 0 && (
+                                <div className="cf-veriff-list">
+                                    {directors.map((dir) => {
+                                        const st = veriffStatus[dir.name] || 'idle';
                                         return (
-                                            <div
-                                                key={item.id}
-                                                style={{ width: '100%', boxSizing: 'border-box', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '16px' : '20px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}
-                                            >
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                                                    <div>
-                                                        <span style={{ color: '#ffffff', fontSize: '1.05rem', fontWeight: 600, display: 'block' }}>
-                                                            Confirmation Statement (CS01)
-                                                        </span>
-                                                        <span style={{ color: '#a0a4b8', fontSize: '0.88rem' }}>
-                                                            {statusLower === 'approved' ? 'Approved on' : 'Filed on'} {formatDate(item.filed_date || item.created_at)}
-                                                        </span>
+                                            <div key={dir.name} className="cf-veriff-row">
+                                                <div>
+                                                    <div className="cf-veriff-name">{dir.name}</div>
+                                                    <div className="cf-veriff-sub">
+                                                        {dir.role} • Appointed {formatDate(dir.appointed_on)}
                                                     </div>
-
-                                                    <span style={{
-                                                        padding: '4px 12px',
-                                                        borderRadius: '12px',
-                                                        fontSize: '0.78rem',
-                                                        fontWeight: 600,
-                                                        textTransform: 'uppercase',
-                                                        backgroundColor: isCompleted
-                                                            ? 'rgba(74, 222, 128, 0.15)'
-                                                            : isFailed
-                                                                ? 'rgba(255, 107, 107, 0.15)'
-                                                                : 'rgba(88, 166, 255, 0.15)',
-                                                        color: isCompleted ? '#4ade80' : isFailed ? '#ff6b6b' : '#58a6ff',
-                                                    }}>
-                                                        {formatStatus(item.status || 'Filed')}
-                                                    </span>
                                                 </div>
-
-                                                <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, 1fr)', gap: '10px', paddingTop: '10px', borderTop: '1px solid #1a1c2e', fontSize: '0.9rem' }}>
-                                                    <div>
-                                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.78rem' }}>Made Up To Date</span>
-                                                        <span style={{ color: '#ffffff' }}>{formatDate(item.statement_date)}</span>
-                                                    </div>
-                                                    <div>
-                                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.78rem' }}>Filing Reference</span>
-                                                        <span style={{ color: '#ffffff', wordBreak: 'break-all' }}>{item.filing_reference || '—'}</span>
-                                                    </div>
-                                                    <div>
-                                                        <span style={{ display: 'block', color: '#a0a4b8', fontSize: '0.78rem' }}>Fee Paid</span>
-                                                        <span style={{ color: '#ffffff' }}>{formatCurrency(item.amount_paid)}</span>
-                                                    </div>
+                                                <div className="cf-veriff-actions">
+                                                    {st === 'verified' ? (
+                                                        <span className="cf-status-chip cf-status-green">✓ Verified</span>
+                                                    ) : st === 'submitted' ? (
+                                                        <span className="cf-status-chip cf-status-blue">Submitted</span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleStartVeriffVerification(dir)}
+                                                            disabled={st === 'loading' || st === 'in_progress'}
+                                                            className="cf-btn cf-btn-blue-soft"
+                                                        >
+                                                            {st === 'loading'
+                                                                ? 'Launching Veriff…'
+                                                                : st === 'in_progress'
+                                                                    ? 'Verification Open…'
+                                                                    : 'Verify Identity →'}
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                         );
@@ -2353,82 +1777,1053 @@ export default function ClientApp() {
                                 </div>
                             )}
                         </div>
-                    )}
 
-                    {/* 5. CHANGE PASSWORD (IN-PORTAL) */}
-                    {view === 'password' && !loading && (
-                        <div style={{ width: '100%', maxWidth: '520px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.9rem', margin: 0 }}>Change password</h1>
-
-                            <div style={{ width: '100%', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                <form onSubmit={handleInPortalPasswordChange} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="currentPwd" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Current Password</label>
-                                        <input
-                                            id="currentPwd"
-                                            type="password"
-                                            value={currentPwd}
-                                            onChange={(e) => setCurrentPwd(e.target.value)}
-                                            placeholder="••••••••"
-                                            autoComplete="current-password"
-                                            required
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
-                                    </div>
-
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="newPwd" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>New Password</label>
-                                        <input
-                                            id="newPwd"
-                                            type="password"
-                                            value={newPwd}
-                                            onChange={(e) => setNewPwd(e.target.value)}
-                                            placeholder="••••••••"
-                                            autoComplete="new-password"
-                                            required
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
-                                    </div>
-
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                        <label htmlFor="confirmNewPwd" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Confirm New Password</label>
-                                        <input
-                                            id="confirmNewPwd"
-                                            type="password"
-                                            value={confirmNewPwd}
-                                            onChange={(e) => setConfirmNewPwd(e.target.value)}
-                                            placeholder="••••••••"
-                                            autoComplete="new-password"
-                                            required
-                                            style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                        />
-                                    </div>
-
-                                    {pwdMessage && (
-                                        <p style={{ color: pwdMessage.type === 'success' ? '#4ade80' : '#ff6b6b', fontSize: '0.9rem', margin: 0 }}>
-                                            {pwdMessage.text}
+                        {/* Step 3 & 4: Pre-Filled CS01 Review & Direct Companies House Submission */}
+                        <form onSubmit={handleFileConfirmationStatement} className="cf-card">
+                            <div className="cf-step-header">
+                                <div className="cf-step-title-group">
+                                    <span className={`cf-step-badge ${isFiled ? 'done' : ''}`}>3</span>
+                                    <div>
+                                        <h3 className="cf-card-title">Review Pre-Filled CS01 &amp; File with Companies House</h3>
+                                        <p className="cf-card-desc">
+                                            Confirm that your company’s public register details below are accurate as of{' '}
+                                            <strong>{formatDate(nextStatementMadeUpTo)}</strong>.
                                         </p>
-                                    )}
+                                    </div>
+                                </div>
+                                {isFiled && <span className="cf-status-chip cf-status-green">✓ Filed</span>}
+                            </div>
 
-                                    <button
-                                        type="submit"
-                                        disabled={pwdSaving}
-                                        style={{ marginTop: '4px', padding: '12px 24px', fontSize: '1rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: pwdSaving ? 'not-allowed' : 'pointer', opacity: pwdSaving ? 0.6 : 1 }}
-                                    >
-                                        {pwdSaving ? 'Updating...' : 'Update Password'}
-                                    </button>
-                                </form>
+                            <div className="cf-review-grid">
+                                <div className="cf-review-item">
+                                    <span className="cf-meta-label">Company Name &amp; Number</span>
+                                    <p>{displayCompanyName} ({displayCompanyNumber})</p>
+                                </div>
+                                <div className="cf-review-item">
+                                    <span className="cf-meta-label">Statement Made-Up Date</span>
+                                    <p>{formatDate(nextStatementMadeUpTo)}</p>
+                                </div>
+                                <div className="cf-review-item">
+                                    <span className="cf-meta-label">Registered Office Address</span>
+                                    <p>{formatAddress(chProfile?.registered_office_address)}</p>
+                                </div>
+                                <div className="cf-review-item">
+                                    <span className="cf-meta-label">SIC Codes</span>
+                                    <p>{(chProfile?.sic_codes || []).join(', ') || 'On file with Companies House'}</p>
+                                </div>
+                            </div>
+
+                            <label className="cf-checkbox-box">
+                                <input
+                                    type="checkbox"
+                                    checked={cs01Confirmed}
+                                    onChange={(e) => setCs01Confirmed(e.target.checked)}
+                                    disabled={isFiled}
+                                />
+                                <span>
+                                    I confirm that all information required to be delivered by the company pursuant to section 853A of the Companies Act 2006 for the confirmation period ending{' '}
+                                    <strong>{formatDate(nextStatementMadeUpTo)}</strong> has been delivered or is being delivered with this statement.
+                                </span>
+                            </label>
+
+                            <div className="cf-submit-bar">
+                                <button
+                                    type="submit"
+                                    disabled={cs01FilingLoading || isFiled}
+                                    className="cf-btn cf-btn-emerald"
+                                >
+                                    {isFiled
+                                        ? '✓ Confirmation Statement Submitted'
+                                        : cs01FilingLoading
+                                            ? 'Submitting to Companies House…'
+                                            : 'Approve & Submit CS01 to Companies House →'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                )}
+
+                {/* ============================================================= */}
+                {/* VIEW 3: DIRECTORS & VERIFF VERIFICATION                       */}
+                {/* ============================================================= */}
+                {view === 'directors' && (
+                    <div className="cf-card">
+                        <div className="cf-card-header">
+                            <div>
+                                <h2 className="cf-card-title">Active Company Directors</h2>
+                                <p className="cf-card-desc">
+                                    Directors listed on the Companies House register for {displayCompanyName}.
+                                </p>
                             </div>
                         </div>
-                    )}
-                </div>
-            </div>
 
-            {/* FOOTER */}
-            <footer style={{ borderTop: '1px solid #1a1c2e', padding: '20px 16px', textAlign: 'center', backgroundColor: '#030511', color: '#a0a4b8', fontSize: '0.85rem' }}>
-                <p style={{ margin: '0 0 8px 0' }}>NOIRSOFT LTD &bull; Registration number 15337702</p>
-                <p style={{ margin: 0 }}>Email: <a href="mailto:Sales@NoirSoft.net" style={{ color: '#58a6ff', textDecoration: 'none' }}>Sales@NoirSoft.net</a></p>
-            </footer>
+                        {directors.length === 0 ? (
+                            <p className="cf-muted-text" style={{ marginTop: 16 }}>
+                                No active directors found on Companies House.
+                            </p>
+                        ) : (
+                            <div className="cf-table-wrap">
+                                <table className="cf-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Director Name</th>
+                                            <th>Role</th>
+                                            <th>Appointed</th>
+                                            <th>Nationality</th>
+                                            <th>Verification Status</th>
+                                            <th>Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {directors.map((dir) => {
+                                            const st = veriffStatus[dir.name] || 'idle';
+                                            return (
+                                                <tr key={dir.name}>
+                                                    <td><strong>{dir.name}</strong></td>
+                                                    <td>{dir.role}</td>
+                                                    <td>{formatDate(dir.appointed_on)}</td>
+                                                    <td>{dir.nationality}</td>
+                                                    <td>
+                                                        <span
+                                                            className={`cf-status-chip ${st === 'verified'
+                                                                    ? 'cf-status-green'
+                                                                    : st === 'submitted'
+                                                                        ? 'cf-status-blue'
+                                                                        : 'cf-status-neutral'
+                                                                }`}
+                                                        >
+                                                            {st === 'verified'
+                                                                ? '✓ Verified'
+                                                                : st === 'submitted'
+                                                                    ? 'Submitted'
+                                                                    : 'Not Verified'}
+                                                        </span>
+                                                    </td>
+                                                    <td>
+                                                        {st === 'verified' ? (
+                                                            <span className="cf-muted-text">Completed</span>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleStartVeriffVerification(dir)}
+                                                                disabled={st === 'loading' || st === 'in_progress'}
+                                                                className="cf-btn cf-btn-blue-soft"
+                                                            >
+                                                                {st === 'loading' ? 'Starting…' : 'Verify with Veriff'}
+                                                            </button>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* ============================================================= */}
+                {/* VIEW 4: FILING HISTORY                                        */}
+                {/* ============================================================= */}
+                {view === 'history' && (
+                    <div className="cf-card">
+                        <div className="cf-card-header">
+                            <div>
+                                <h2 className="cf-card-title">Confirmation Statement Filing History</h2>
+                                <p className="cf-card-desc">
+                                    Past and current CS01 submissions recorded for {displayCompanyNumber}.
+                                </p>
+                            </div>
+                        </div>
+
+                        {filingHistory.length === 0 ? (
+                            <p className="cf-muted-text" style={{ marginTop: 16 }}>
+                                No confirmation statement filings recorded yet for this company.
+                            </p>
+                        ) : (
+                            <div className="cf-table-wrap">
+                                <table className="cf-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Statement Date</th>
+                                            <th>Submitted On</th>
+                                            <th>Reference</th>
+                                            <th>Fee Paid</th>
+                                            <th>Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {filingHistory.map((item, idx) => {
+                                            const st = (item.status || '').toLowerCase();
+                                            const isSuccess = ['filed', 'completed', 'accepted', 'approved'].includes(st);
+                                            return (
+                                                <tr key={item.id || idx}>
+                                                    <td><strong>{formatDate(item.statement_date || item.made_up_to)}</strong></td>
+                                                    <td>{formatDate(item.created_at)}</td>
+                                                    <td>{item.filing_reference || item.transaction_id || '—'}</td>
+                                                    <td>{formatCurrency(item.amount_paid)}</td>
+                                                    <td>
+                                                        <span className={`cf-status-chip ${isSuccess ? 'cf-status-green' : 'cf-status-blue'}`}>
+                                                            {formatStatus(item.status || 'Recorded')}
+                                                        </span>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* ============================================================= */}
+                {/* VIEW 5: ACCOUNT & PASSWORD SECURITY                           */}
+                {/* ============================================================= */}
+                {view === 'password' && (
+                    <div className="cf-card" style={{ maxWidth: 560 }}>
+                        <div className="cf-card-header">
+                            <div>
+                                <h2 className="cf-card-title">Account &amp; Password Security</h2>
+                                <p className="cf-card-desc">
+                                    Update your portal login password for {clientSession.email}.
+                                </p>
+                            </div>
+                        </div>
+
+                        {pwdMessage && (
+                            <div className={`cf-banner ${pwdMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                                {pwdMessage.text}
+                            </div>
+                        )}
+
+                        <form onSubmit={handleChangePasswordInPortal} className="cf-auth-body" style={{ marginTop: 16 }}>
+                            <div className="cf-field">
+                                <label htmlFor="cur-pwd">Current Password</label>
+                                <input
+                                    id="cur-pwd"
+                                    type="password"
+                                    required
+                                    value={currentPwd}
+                                    onChange={(e) => setCurrentPwd(e.target.value)}
+                                    className="cf-input"
+                                />
+                            </div>
+                            <div className="cf-field">
+                                <label htmlFor="portal-new-pwd">New Password (min. 6 characters)</label>
+                                <input
+                                    id="portal-new-pwd"
+                                    type="password"
+                                    required
+                                    minLength={6}
+                                    value={newPwd}
+                                    onChange={(e) => setNewPwd(e.target.value)}
+                                    className="cf-input"
+                                />
+                            </div>
+                            <div className="cf-field">
+                                <label htmlFor="portal-confirm-pwd">Confirm New Password</label>
+                                <input
+                                    id="portal-confirm-pwd"
+                                    type="password"
+                                    required
+                                    minLength={6}
+                                    value={confirmNewPwd}
+                                    onChange={(e) => setConfirmNewPwd(e.target.value)}
+                                    className="cf-input"
+                                />
+                            </div>
+                            <button type="submit" disabled={pwdSaving} className="cf-btn cf-btn-emerald">
+                                {pwdSaving ? 'Updating Password…' : 'Update Password'}
+                            </button>
+                        </form>
+                    </div>
+                )}
+            </main>
         </div>
+    );
+}
+
+// =============================================================================
+// EMBEDDED LIGHT-MODE SAAS STYLES (MATCHING INFO PAGE SCREENSHOT)
+// =============================================================================
+function PortalStyles() {
+    return (
+        <style>{`
+            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+            .cf-portal-root {
+                min-height: 100vh;
+                background-color: #f8fafc;
+                color: #0f172a;
+                font-family: 'Inter', system-ui, -apple-system, sans-serif;
+                -webkit-font-smoothing: antialiased;
+            }
+
+            .cf-portal-root *, .cf-portal-root *::before, .cf-portal-root *::after {
+                box-sizing: border-box;
+            }
+
+            /* Top Navigation Bar */
+            .cf-navbar {
+                position: sticky;
+                top: 0;
+                z-index: 40;
+                width: 100%;
+                background: rgba(255, 255, 255, 0.96);
+                backdrop-filter: blur(8px);
+                border-bottom: 1px solid #e2e8f0;
+            }
+
+            .cf-nav-inner {
+                max-width: 1280px;
+                margin: 0 auto;
+                padding: 12px 24px;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 16px;
+            }
+
+            .cf-brand {
+                display: inline-flex;
+                align-items: center;
+                gap: 12px;
+                text-decoration: none;
+            }
+
+            .cf-logo-box {
+                width: 56px;
+                height: 44px;
+                border-radius: 10px;
+                border: 1px solid #e2e8f0;
+                background: #f5f7f8;
+                padding: 5px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+
+            .cf-brand-text {
+                font-size: 19px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+                color: #0f172a;
+            }
+
+            .cf-brand-text span {
+                color: #2563eb;
+            }
+
+            .cf-nav-links {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+            }
+
+            .cf-nav-pill {
+                border: 1px solid transparent;
+                background: transparent;
+                color: #475569;
+                font-family: inherit;
+                font-size: 14px;
+                font-weight: 500;
+                padding: 8px 14px;
+                border-radius: 8px;
+                cursor: pointer;
+                transition: all 0.15s ease;
+            }
+
+            .cf-nav-pill:hover {
+                background: #f1f5f9;
+                color: #0f172a;
+            }
+
+            .cf-nav-pill.active {
+                background: #eff6ff;
+                border-color: #bfdbfe;
+                color: #1d4ed8;
+                font-weight: 600;
+            }
+
+            .cf-nav-actions {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+            }
+
+            .cf-mobile-drawer {
+                border-top: 1px solid #e2e8f0;
+                background: #ffffff;
+                padding: 12px 20px 16px;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+
+            .cf-mobile-nav-item {
+                text-align: left;
+                border: none;
+                background: transparent;
+                padding: 10px 12px;
+                border-radius: 8px;
+                font-size: 14px;
+                font-weight: 500;
+                color: #334155;
+                cursor: pointer;
+            }
+
+            .cf-mobile-nav-item.active {
+                background: #eff6ff;
+                color: #1d4ed8;
+                font-weight: 600;
+            }
+
+            /* Buttons */
+            .cf-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                font-family: inherit;
+                font-size: 14px;
+                font-weight: 600;
+                padding: 9px 16px;
+                border-radius: 8px;
+                border: 1px solid transparent;
+                cursor: pointer;
+                text-decoration: none;
+                transition: all 0.15s ease;
+            }
+
+            .cf-btn:disabled {
+                opacity: 0.6;
+                cursor: not-allowed;
+            }
+
+            .cf-btn-full {
+                width: 100%;
+                padding: 11px 18px;
+            }
+
+            .cf-btn-emerald {
+                background: #059669;
+                color: #ffffff;
+                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+            }
+
+            .cf-btn-emerald:hover:not(:disabled) {
+                background: #047857;
+            }
+
+            .cf-btn-secondary {
+                background: #ffffff;
+                border-color: #cbd5e1;
+                color: #334155;
+            }
+
+            .cf-btn-secondary:hover:not(:disabled) {
+                background: #f8fafc;
+            }
+
+            .cf-btn-blue-soft {
+                background: #eff6ff;
+                border-color: #bfdbfe;
+                color: #1d4ed8;
+            }
+
+            .cf-btn-blue-soft:hover:not(:disabled) {
+                background: #dbeafe;
+            }
+
+            .cf-btn-danger-soft {
+                background: #fef2f2;
+                border-color: #fecaca;
+                color: #b91c1c;
+            }
+
+            .cf-btn-danger-soft:hover:not(:disabled) {
+                background: #fee2e2;
+            }
+
+            .cf-link-btn {
+                border: none;
+                background: transparent;
+                color: #2563eb;
+                font-family: inherit;
+                font-size: 13px;
+                font-weight: 600;
+                cursor: pointer;
+                padding: 0;
+            }
+
+            .cf-link-btn:hover {
+                text-decoration: underline;
+            }
+
+            /* Pill Badge */
+            .cf-pill-badge {
+                display: inline-flex;
+                align-items: center;
+                gap: 8px;
+                padding: 5px 12px;
+                border-radius: 8px;
+                border: 1px solid #bfdbfe;
+                background: #eff6ff;
+                color: #1d4ed8;
+                font-size: 12px;
+                font-weight: 600;
+                margin-bottom: 12px;
+            }
+
+            .cf-pill-dot {
+                width: 7px;
+                height: 7px;
+                border-radius: 50%;
+                background: #2563eb;
+            }
+
+            /* Auth Layout */
+            .cf-auth-wrapper {
+                max-width: 480px;
+                margin: 48px auto;
+                padding: 0 20px;
+            }
+
+            .cf-auth-card {
+                background: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 14px;
+                padding: 32px;
+                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+            }
+
+            .cf-auth-title {
+                margin: 0 0 6px;
+                font-size: 24px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+                color: #0f172a;
+            }
+
+            .cf-auth-subtitle {
+                margin: 0 0 20px;
+                font-size: 14px;
+                line-height: 1.5;
+                color: #475569;
+            }
+
+            .cf-locked-meta {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 12px;
+                background: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: 10px;
+                padding: 12px 14px;
+                margin-bottom: 18px;
+            }
+
+            .cf-meta-label {
+                display: block;
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: #64748b;
+            }
+
+            .cf-meta-val {
+                display: block;
+                margin-top: 2px;
+                font-size: 13px;
+                font-weight: 700;
+                color: #0f172a;
+                word-break: break-all;
+            }
+
+            .cf-field {
+                margin-bottom: 16px;
+            }
+
+            .cf-field label {
+                display: block;
+                font-size: 12px;
+                font-weight: 600;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                color: #475569;
+                margin-bottom: 6px;
+            }
+
+            .cf-input {
+                width: 100%;
+                padding: 10px 12px;
+                border-radius: 8px;
+                border: 1px solid #cbd5e1;
+                background: #ffffff;
+                color: #0f172a;
+                font-family: inherit;
+                font-size: 14px;
+            }
+
+            .cf-input:focus {
+                outline: none;
+                border-color: #2563eb;
+                box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+            }
+
+            .cf-auth-footer-links {
+                margin-top: 16px;
+                text-align: center;
+            }
+
+            /* Main Portal Layout */
+            .cf-main-container {
+                max-width: 1280px;
+                margin: 0 auto;
+                padding: 28px 24px 64px;
+            }
+
+            .cf-company-hero {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: space-between;
+                gap: 20px;
+                margin-bottom: 24px;
+            }
+
+            .cf-company-title {
+                margin: 0;
+                font-size: 28px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+                color: #0f172a;
+            }
+
+            .cf-company-sub {
+                margin: 6px 0 0;
+                font-size: 14px;
+                color: #475569;
+            }
+
+            /* Banners */
+            .cf-banner {
+                padding: 12px 16px;
+                border-radius: 10px;
+                font-size: 13px;
+                font-weight: 500;
+                margin-bottom: 20px;
+                border: 1px solid;
+            }
+
+            .cf-banner-success {
+                background: #ecfdf5;
+                border-color: #a7f3d0;
+                color: #065f46;
+            }
+
+            .cf-banner-error {
+                background: #fef2f2;
+                border-color: #fecaca;
+                color: #991b1b;
+            }
+
+            /* KPI Cards (Matches Screenshot Bottom 3 Cards) */
+            .cf-kpi-grid {
+                display: grid;
+                grid-template-columns: repeat(3, 1fr);
+                gap: 16px;
+                margin-bottom: 24px;
+            }
+
+            .cf-kpi-card {
+                background: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 12px;
+                padding: 22px 24px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+            }
+
+            .cf-kpi-label {
+                display: block;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.05em;
+                text-transform: uppercase;
+                color: #64748b;
+            }
+
+            .cf-kpi-value {
+                margin-top: 8px;
+                font-size: 26px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+            }
+
+            .text-blue { color: #2563eb; }
+            .text-emerald { color: #059669; }
+            .text-slate { color: #0f172a; }
+            .text-red { color: #dc2626; }
+
+            .cf-kpi-hint {
+                margin: 6px 0 0;
+                font-size: 12px;
+                color: #64748b;
+            }
+
+            /* Content Cards */
+            .cf-content-stack {
+                display: flex;
+                flex-direction: column;
+                gap: 20px;
+            }
+
+            .cf-two-col {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 20px;
+            }
+
+            .cf-card {
+                background: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 12px;
+                padding: 24px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+            }
+
+            .cf-highlight-card {
+                border-color: #bfdbfe;
+                background: linear-gradient(to right, #ffffff, #f8fbff);
+            }
+
+            .cf-card-split {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: space-between;
+                gap: 16px;
+            }
+
+            .cf-eyebrow {
+                display: block;
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.06em;
+                margin-bottom: 4px;
+            }
+
+            .cf-card-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding-bottom: 14px;
+                border-bottom: 1px solid #f1f5f9;
+            }
+
+            .cf-card-title {
+                margin: 0;
+                font-size: 17px;
+                font-weight: 700;
+                color: #0f172a;
+            }
+
+            .cf-card-desc {
+                margin: 4px 0 0;
+                font-size: 13px;
+                color: #475569;
+                line-height: 1.5;
+            }
+
+            /* Status Chips */
+            .cf-status-chip {
+                display: inline-flex;
+                align-items: center;
+                padding: 4px 10px;
+                border-radius: 6px;
+                font-size: 12px;
+                font-weight: 600;
+                white-space: nowrap;
+            }
+
+            .cf-status-green {
+                background: #ecfdf5;
+                color: #047857;
+                border: 1px solid #a7f3d0;
+            }
+
+            .cf-status-blue {
+                background: #eff6ff;
+                color: #1d4ed8;
+                border: 1px solid #bfdbfe;
+            }
+
+            .cf-status-neutral {
+                background: #f1f5f9;
+                color: #475569;
+                border: 1px solid #e2e8f0;
+            }
+
+            /* Definition List */
+            .cf-dl {
+                margin: 14px 0 0;
+            }
+
+            .cf-dl-row {
+                display: flex;
+                justify-content: space-between;
+                gap: 16px;
+                padding: 10px 0;
+                border-bottom: 1px solid #f1f5f9;
+                font-size: 13px;
+            }
+
+            .cf-dl-row:last-child {
+                border-bottom: none;
+            }
+
+            .cf-dl-row dt {
+                color: #64748b;
+                font-weight: 500;
+            }
+
+            .cf-dl-row dd {
+                margin: 0;
+                color: #0f172a;
+                font-weight: 600;
+                text-align: right;
+            }
+
+            /* Email & Officers Preview */
+            .cf-email-box {
+                margin-top: 16px;
+                padding: 14px;
+                border-radius: 10px;
+                background: #f8fafc;
+                border: 1px solid #e2e8f0;
+            }
+
+            .cf-email-box-top {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+            }
+
+            .cf-email-val {
+                margin: 4px 0 0;
+                font-size: 14px;
+                font-weight: 600;
+                color: #0f172a;
+            }
+
+            .cf-inline-form {
+                margin-top: 8px;
+                display: flex;
+                gap: 8px;
+            }
+
+            .cf-mini-msg {
+                margin: 8px 0 0;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            .cf-officers-preview {
+                margin-top: 18px;
+            }
+
+            .cf-officer-list {
+                list-style: none;
+                padding: 0;
+                margin: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+            }
+
+            .cf-officer-item {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 10px 12px;
+                border-radius: 8px;
+                border: 1px solid #e2e8f0;
+                background: #ffffff;
+                font-size: 13px;
+            }
+
+            .cf-officer-item strong {
+                display: block;
+                color: #0f172a;
+            }
+
+            .cf-officer-item span {
+                font-size: 12px;
+                color: #64748b;
+            }
+
+            /* Preparation Workflow Steps */
+            .cf-step-header {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: space-between;
+                gap: 16px;
+            }
+
+            .cf-step-title-group {
+                display: flex;
+                align-items: flex-start;
+                gap: 14px;
+            }
+
+            .cf-step-badge {
+                width: 30px;
+                height: 30px;
+                border-radius: 8px;
+                background: #2563eb;
+                color: #ffffff;
+                font-size: 14px;
+                font-weight: 700;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
+            }
+
+            .cf-step-badge.done {
+                background: #059669;
+            }
+
+            .cf-veriff-list {
+                margin-top: 16px;
+                padding-top: 16px;
+                border-top: 1px solid #f1f5f9;
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+            }
+
+            .cf-veriff-row {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 12px 14px;
+                border-radius: 8px;
+                border: 1px solid #e2e8f0;
+                background: #f8fafc;
+            }
+
+            .cf-veriff-name {
+                font-size: 14px;
+                font-weight: 700;
+                color: #0f172a;
+            }
+
+            .cf-veriff-sub {
+                font-size: 12px;
+                color: #64748b;
+                margin-top: 2px;
+            }
+
+            .cf-review-grid {
+                margin-top: 18px;
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 14px;
+                padding: 16px;
+                border-radius: 10px;
+                background: #f8fafc;
+                border: 1px solid #e2e8f0;
+            }
+
+            .cf-review-item p {
+                margin: 4px 0 0;
+                font-size: 13px;
+                font-weight: 600;
+                color: #0f172a;
+            }
+
+            .cf-checkbox-box {
+                margin-top: 18px;
+                display: flex;
+                align-items: flex-start;
+                gap: 10px;
+                padding: 14px;
+                border-radius: 10px;
+                border: 1px solid #bfdbfe;
+                background: #eff6ff;
+                font-size: 13px;
+                line-height: 1.5;
+                color: #1e3a8a;
+                cursor: pointer;
+            }
+
+            .cf-checkbox-box input {
+                margin-top: 3px;
+                accent-color: #2563eb;
+            }
+
+            .cf-submit-bar {
+                margin-top: 18px;
+                display: flex;
+                justify-content: flex-end;
+            }
+
+            /* Data Tables */
+            .cf-table-wrap {
+                margin-top: 16px;
+                overflow-x: auto;
+            }
+
+            .cf-table {
+                width: 100%;
+                border-collapse: collapse;
+                text-align: left;
+                font-size: 13px;
+            }
+
+            .cf-table th {
+                padding: 11px 14px;
+                background: #f8fafc;
+                border-bottom: 1px solid #e2e8f0;
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: #64748b;
+            }
+
+            .cf-table td {
+                padding: 12px 14px;
+                border-bottom: 1px solid #f1f5f9;
+                color: #334155;
+            }
+
+            .cf-table tr:hover td {
+                background: #f8fafc;
+            }
+
+            .cf-muted-text {
+                font-size: 13px;
+                color: #64748b;
+            }
+
+            @media (max-width: 900px) {
+                .cf-kpi-grid {
+                    grid-template-columns: 1fr;
+                }
+                .cf-two-col, .cf-review-grid {
+                    grid-template-columns: 1fr;
+                }
+            }
+        `}</style>
     );
 }
