@@ -20,8 +20,9 @@ const COMPANY_SELECT_COLUMNS = [
     'next_confirmation_statement',
 ].join(',');
 
-// Safety cap for browser CSV exports to prevent memory crashes / timeouts
+// Safety caps for browser CSV exports & full-list syncs
 const MAX_EXPORT_ROWS = 50000;
+const MAX_SYNC_ROWS = 50000;
 
 // Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
 const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
@@ -86,7 +87,7 @@ export default function RadioStation() {
     const [plannedCount, setPlannedCount] = useState(null);
     const itemsPerPage = 100;
 
-    // Director enrichment state (for Due Soon view — triggered manually via Sync Directors)
+    // Director & confirmation date enrichment state (triggered manually via Sync Directors)
     const [syncingDirectors, setSyncingDirectors] = useState(false);
     const [directorSyncProgress, setDirectorSyncProgress] = useState('');
     const directorSyncRunIdRef = useRef(0);
@@ -125,6 +126,24 @@ export default function RadioStation() {
         'Content-Type': 'application/json',
     };
 
+    // ─── Helper: Normalize UK company number to 8-character Companies House format ───
+    const normalizeCompanyNumber = (rawNum) => {
+        if (!rawNum) return '';
+        const cleaned = String(rawNum).trim().toUpperCase();
+        if (/^\d+$/.test(cleaned) && cleaned.length < 8) {
+            return cleaned.padStart(8, '0');
+        }
+        return cleaned;
+    };
+
+    // ─── Helper: Normalize ISO date string (YYYY-MM-DD) for Postgres `date` column ───
+    const normalizeIsoDateOnly = (rawDate) => {
+        if (!rawDate) return null;
+        const str = String(rawDate).trim();
+        const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+        return match ? match[1] : str;
+    };
+
     // ─── Helper: Title-case a name segment cleanly ───
     const toTitleCaseName = (str) => {
         if (!str) return '';
@@ -159,9 +178,36 @@ export default function RadioStation() {
         };
     };
 
-    // ─── Fetch 1 active director's first_name & last_name from Companies House ───
-    const fetchOneDirectorFromCH = async (companyNumber) => {
-        if (!companyNumber) return null;
+    // ─── Helper: Fetch JSON from Companies House with cache disabled & 429 retry ───
+    const fetchCHJson = async (url, headers, attempt = 0) => {
+        const res = await fetch(url, {
+            method: 'GET',
+            headers,
+            cache: 'no-store',
+        });
+
+        if (res.status === 429 && attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 2500 * (attempt + 1)));
+            return fetchCHJson(url, headers, attempt + 1);
+        }
+
+        if (!res.ok) {
+            return { ok: false, status: res.status, data: null };
+        }
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+            return { ok: false, status: res.status, data: null };
+        }
+
+        const data = await res.json();
+        return { ok: true, status: res.status, data };
+    };
+
+    // ─── Fetch latest confirmation statement due date & active director from Companies House ───
+    const fetchLatestCompanyAndDirectorFromCH = async (row) => {
+        const normalizedNum = normalizeCompanyNumber(row?.company_number);
+        if (!normalizedNum) return null;
 
         const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
         const headers = {
@@ -169,173 +215,308 @@ export default function RadioStation() {
             Accept: 'application/json',
         };
 
-        const encodedNum = encodeURIComponent(String(companyNumber).trim());
-        const res = await fetch(`${CH_API_BASE}/company/${encodedNum}/officers`, { headers });
+        const encodedNum = encodeURIComponent(normalizedNum);
+        const needsDirectorName =
+            !row.first_name ||
+            !String(row.first_name).trim() ||
+            !row.last_name ||
+            !String(row.last_name).trim();
 
-        if (!res.ok) {
-            return null;
-        }
+        const [companyResult, officersResult] = await Promise.all([
+            fetchCHJson(`${CH_API_BASE}/company/${encodedNum}`, headers),
+            needsDirectorName
+                ? fetchCHJson(`${CH_API_BASE}/company/${encodedNum}/officers`, headers)
+                : Promise.resolve({ ok: false, status: 204, data: null }),
+        ]);
 
-        const contentType = res.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-            return null;
-        }
+        let parsedDirector = { first_name: '', last_name: '' };
+        if (officersResult.ok && officersResult.data) {
+            const items = Array.isArray(officersResult.data.items) ? officersResult.data.items : [];
+            const activeDirector =
+                items.find(
+                    (officer) =>
+                        !officer.resigned_on &&
+                        (officer.officer_role || '').toLowerCase().includes('director')
+                ) || items.find((officer) => !officer.resigned_on && officer.name);
 
-        const data = await res.json();
-        const items = Array.isArray(data.items) ? data.items : [];
-
-        const activeDirector =
-            items.find(
-                (officer) =>
-                    !officer.resigned_on &&
-                    (officer.officer_role || '').toLowerCase().includes('director')
-            ) || items.find((officer) => !officer.resigned_on && officer.name);
-
-        if (!activeDirector || !activeDirector.name) {
-            return null;
-        }
-
-        const parsed = parseOfficerFirstAndLastName(activeDirector.name);
-        if (!parsed.first_name && !parsed.last_name) {
-            return null;
-        }
-
-        return parsed;
-    };
-
-    // ─── Update `companies` row in Supabase with first_name & last_name ───
-    const updateCompanyDirectorInSupabase = async (companyRow, firstName, lastName) => {
-        const filter =
-            companyRow.id !== undefined && companyRow.id !== null
-                ? `id=eq.${encodeURIComponent(companyRow.id)}`
-                : `company_number=eq.${encodeURIComponent(companyRow.company_number)}`;
-
-        const res = await fetch(`${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?${filter}`, {
-            method: 'PATCH',
-            headers: {
-                ...supabaseHeaders,
-                Prefer: 'return=representation',
-            },
-            body: JSON.stringify({
-                first_name: firstName,
-                last_name: lastName,
-            }),
-        });
-
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`HTTP ${res.status}: ${errText}`);
-        }
-
-        const updated = await res.json();
-        if (!Array.isArray(updated) || updated.length === 0) {
-            throw new Error('0 rows updated (check RLS UPDATE/SELECT policy or matching id)');
-        }
-    };
-
-    // ─── Enrich companies missing director names from Companies House & save to Supabase ───
-    const enrichDueSoonDirectors = async (rows) => {
-        const targets = (rows || []).filter(
-            (row) =>
-                row.company_number &&
-                (!row.first_name || !String(row.first_name).trim() || !row.last_name || !String(row.last_name).trim())
-        );
-
-        if (targets.length === 0) {
-            setSyncingDirectors(false);
-            setDirectorSyncProgress('All companies on this page already have director names.');
-            return;
-        }
-
-        const runId = ++directorSyncRunIdRef.current;
-        setSyncingDirectors(true);
-        setDirectorSyncProgress(`Fetching & saving director names (0/${targets.length})...`);
-
-        let completed = 0;
-        let updatedCount = 0;
-        let savedToDbCount = 0;
-        let firstDbError = '';
-        const concurrency = 4;
-
-        for (let i = 0; i < targets.length; i += concurrency) {
-            if (directorSyncRunIdRef.current !== runId) return;
-
-            const chunk = targets.slice(i, i + concurrency);
-            await Promise.all(
-                chunk.map(async (row) => {
-                    try {
-                        const director = await fetchOneDirectorFromCH(row.company_number);
-                        if (director && (director.first_name || director.last_name)) {
-                            if (directorSyncRunIdRef.current !== runId) return;
-
-                            updatedCount += 1;
-                            const rowKey = row.id ?? row.company_number;
-
-                            setSupabaseCompanies((prev) =>
-                                prev.map((item) =>
-                                    (item.id ?? item.company_number) === rowKey
-                                        ? {
-                                            ...item,
-                                            first_name: director.first_name,
-                                            last_name: director.last_name,
-                                        }
-                                        : item
-                                )
-                            );
-
-                            setSelectedCompany((prev) =>
-                                prev && (prev.id ?? prev.company_number) === rowKey
-                                    ? {
-                                        ...prev,
-                                        first_name: director.first_name,
-                                        last_name: director.last_name,
-                                    }
-                                    : prev
-                            );
-
-                            try {
-                                await updateCompanyDirectorInSupabase(
-                                    row,
-                                    director.first_name,
-                                    director.last_name
-                                );
-                                savedToDbCount += 1;
-                            } catch (dbErr) {
-                                if (!firstDbError) {
-                                    firstDbError = dbErr.message || 'Unknown DB error';
-                                }
-                                console.warn(`[Supabase Director Save Warning] ${row.company_number}:`, dbErr);
-                            }
-                        }
-                    } catch (err) {
-                        console.warn(`[Director Sync Warning] ${row.company_number}:`, err);
-                    } finally {
-                        completed += 1;
-                        if (directorSyncRunIdRef.current === runId) {
-                            setDirectorSyncProgress(
-                                `Fetching & saving director names (${completed}/${targets.length} checked, ${savedToDbCount} saved to DB)...`
-                            );
-                        }
-                    }
-                })
-            );
-
-            if (i + concurrency < targets.length) {
-                await new Promise((resolve) => setTimeout(resolve, 250));
+            if (activeDirector && activeDirector.name) {
+                parsedDirector = parseOfficerFirstAndLastName(activeDirector.name);
             }
         }
 
-        if (directorSyncRunIdRef.current === runId) {
-            setSyncingDirectors(false);
-            if (updatedCount > 0) {
-                const dbNote = firstDbError
-                    ? ` — DB save failed (${firstDbError})`
-                    : ` and saved ${savedToDbCount} to the companies table.`;
-                setDirectorSyncProgress(
-                    `Retrieved ${updatedCount} director ${updatedCount === 1 ? 'name' : 'names'}${dbNote}`
-                );
-            } else {
-                setDirectorSyncProgress('No new active director names found from Companies House.');
+        let nextConfirmationStatement = null;
+        if (companyResult.ok && companyResult.data) {
+            const cs = companyResult.data.confirmation_statement;
+            if (cs && typeof cs === 'object') {
+                nextConfirmationStatement = normalizeIsoDateOnly(cs.next_due || cs.next_made_up_to || null);
+            }
+        }
+
+        if (!parsedDirector.first_name && !parsedDirector.last_name && !nextConfirmationStatement) {
+            return null;
+        }
+
+        return {
+            first_name: parsedDirector.first_name,
+            last_name: parsedDirector.last_name,
+            next_confirmation_statement: nextConfirmationStatement,
+        };
+    };
+
+    // ─── Update `companies` row in Supabase & verify persisted values ───
+    const updateCompanyDirectorInSupabase = async (companyRow, updates) => {
+        const payload = {};
+        if (updates.first_name !== undefined && updates.first_name !== '') {
+            payload.first_name = updates.first_name;
+        }
+        if (updates.last_name !== undefined && updates.last_name !== '') {
+            payload.last_name = updates.last_name;
+        }
+        if (updates.next_confirmation_statement) {
+            payload.next_confirmation_statement = normalizeIsoDateOnly(updates.next_confirmation_statement);
+        }
+
+        if (Object.keys(payload).length === 0) return null;
+
+        const candidateFilters = [];
+        if (companyRow.id !== undefined && companyRow.id !== null) {
+            candidateFilters.push(`id=eq.${encodeURIComponent(companyRow.id)}`);
+        }
+        if (companyRow.company_number) {
+            const rawNum = String(companyRow.company_number).trim();
+            const paddedNum = normalizeCompanyNumber(rawNum);
+            candidateFilters.push(`company_number=eq.${encodeURIComponent(rawNum)}`);
+            if (paddedNum && paddedNum !== rawNum) {
+                candidateFilters.push(`company_number=eq.${encodeURIComponent(paddedNum)}`);
+            }
+        }
+
+        for (const filter of candidateFilters) {
+            const res = await fetch(`${SUPABASE_URL}/rest/v1/${COMPANIES_TABLE}?${filter}`, {
+                method: 'PATCH',
+                headers: {
+                    ...supabaseHeaders,
+                    Prefer: 'return=representation',
+                },
+                body: JSON.stringify(payload),
+            });
+
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Supabase PATCH failed (HTTP ${res.status}): ${errText}`);
+            }
+
+            const updated = await res.json();
+            if (Array.isArray(updated) && updated.length > 0) {
+                const savedRow = updated[0];
+                if (
+                    payload.next_confirmation_statement &&
+                    normalizeIsoDateOnly(savedRow.next_confirmation_statement) !==
+                    payload.next_confirmation_statement
+                ) {
+                    throw new Error(
+                        `Database returned "${savedRow.next_confirmation_statement}" instead of "${payload.next_confirmation_statement}" (check triggers or column type on next_confirmation_statement).`
+                    );
+                }
+                return savedRow;
+            }
+        }
+
+        throw new Error(
+            `0 rows updated for company ${companyRow.company_number} (id=${companyRow.id}). Verify RLS UPDATE policy & column permissions on public.companies.`
+        );
+    };
+
+    // ─── Helper: Stop an in-progress full-list sync cleanly ───
+    const handleStopDirectorSync = () => {
+        directorSyncRunIdRef.current += 1;
+        setSyncingDirectors(false);
+        setDirectorSyncProgress((prev) =>
+            prev ? `${prev} (Stopped by user — completed rows remain saved in DB)` : 'Sync stopped.'
+        );
+    };
+
+    // ─── Sync latest confirmation due dates & missing director names across the FULL list ───
+    const enrichDueSoonDirectors = async () => {
+        const runId = ++directorSyncRunIdRef.current;
+        setError(null);
+        setSyncingDirectors(true);
+        setDirectorSyncProgress('Loading full list from Supabase to sync live confirmation dates & directors...');
+
+        const batchSize = 100;
+        const concurrency = 2;
+        const seenIds = new Set();
+
+        let cursor = null;
+        let totalProcessed = 0;
+        let updatedCount = 0;
+        let checkedCount = 0;
+        let savedToDbCount = 0;
+        let firstDbError = '';
+
+        try {
+            while (totalProcessed < MAX_SYNC_ROWS) {
+                if (directorSyncRunIdRef.current !== runId) return;
+
+                const remaining = MAX_SYNC_ROWS - totalProcessed;
+                const fetchLimit = Math.min(batchSize, remaining);
+                const url = buildCompaniesCursorUrl(true, fetchLimit, cursor);
+
+                const res = await fetch(url, {
+                    method: 'GET',
+                    headers: supabaseHeaders,
+                });
+
+                if (!res.ok) {
+                    const errText = await res.text();
+                    throw new Error(`Supabase fetch failed during sync (${res.status}): ${errText}`);
+                }
+
+                const batch = await res.json();
+                if (!Array.isArray(batch) || batch.length === 0) {
+                    break;
+                }
+
+                // Advance cursor using the raw batch's last row so we never re-fetch or miss rows
+                const lastRow = batch[batch.length - 1];
+                cursor = {
+                    id: lastRow.id,
+                    next_confirmation_statement: lastRow.next_confirmation_statement,
+                };
+
+                const targets = batch.filter((row) => {
+                    if (!row.company_number) return false;
+                    const key = row.id ?? row.company_number;
+                    if (seenIds.has(key)) return false;
+                    seenIds.add(key);
+                    return true;
+                });
+
+                for (let i = 0; i < targets.length; i += concurrency) {
+                    if (directorSyncRunIdRef.current !== runId) return;
+
+                    const chunk = targets.slice(i, i + concurrency);
+                    await Promise.all(
+                        chunk.map(async (row) => {
+                            try {
+                                const fetched = await fetchLatestCompanyAndDirectorFromCH(row);
+                                if (fetched) {
+                                    if (directorSyncRunIdRef.current !== runId) return;
+
+                                    checkedCount += 1;
+
+                                    const nextFirstName =
+                                        (row.first_name && String(row.first_name).trim()) ||
+                                        fetched.first_name ||
+                                        '';
+                                    const nextLastName =
+                                        (row.last_name && String(row.last_name).trim()) ||
+                                        fetched.last_name ||
+                                        '';
+                                    const currentDueDate = normalizeIsoDateOnly(row.next_confirmation_statement);
+                                    const nextDueDate =
+                                        fetched.next_confirmation_statement || currentDueDate || null;
+
+                                    const hasNewData =
+                                        nextFirstName !== (row.first_name || '') ||
+                                        nextLastName !== (row.last_name || '') ||
+                                        nextDueDate !== currentDueDate;
+
+                                    if (hasNewData) {
+                                        updatedCount += 1;
+                                        const rowKey = row.id ?? row.company_number;
+
+                                        // Update visible table rows immediately if this company is on the current page
+                                        setSupabaseCompanies((prev) =>
+                                            prev.map((item) =>
+                                                (item.id ?? item.company_number) === rowKey
+                                                    ? {
+                                                        ...item,
+                                                        first_name: nextFirstName,
+                                                        last_name: nextLastName,
+                                                        next_confirmation_statement: nextDueDate,
+                                                    }
+                                                    : item
+                                            )
+                                        );
+
+                                        setSelectedCompany((prev) =>
+                                            prev && (prev.id ?? prev.company_number) === rowKey
+                                                ? {
+                                                    ...prev,
+                                                    first_name: nextFirstName,
+                                                    last_name: nextLastName,
+                                                    next_confirmation_statement: nextDueDate,
+                                                }
+                                                : prev
+                                        );
+
+                                        try {
+                                            const savedRow = await updateCompanyDirectorInSupabase(row, {
+                                                first_name: nextFirstName,
+                                                last_name: nextLastName,
+                                                next_confirmation_statement: nextDueDate,
+                                            });
+                                            if (savedRow) {
+                                                savedToDbCount += 1;
+                                            }
+                                        } catch (dbErr) {
+                                            if (!firstDbError) {
+                                                firstDbError = dbErr.message || 'Unknown DB error';
+                                                setError(`Database update failed: ${firstDbError}`);
+                                            }
+                                            console.error(`[Supabase Sync Save Error] ${row.company_number}:`, dbErr);
+                                        }
+                                    }
+                                }
+                            } catch (err) {
+                                console.warn(`[Companies House Sync Warning] ${row.company_number}:`, err);
+                            } finally {
+                                totalProcessed += 1;
+                                if (directorSyncRunIdRef.current === runId) {
+                                    const totalHint = plannedCount
+                                        ? ` of ~${plannedCount.toLocaleString('en-GB')}`
+                                        : '';
+                                    setDirectorSyncProgress(
+                                        `Syncing full list (${totalProcessed.toLocaleString('en-GB')}${totalHint} processed, ${updatedCount.toLocaleString('en-GB')} updated, ${savedToDbCount.toLocaleString('en-GB')} saved to DB)...`
+                                    );
+                                }
+                            }
+                        })
+                    );
+
+                    if (i + concurrency < targets.length) {
+                        await new Promise((resolve) => setTimeout(resolve, 500));
+                    }
+                }
+
+                if (batch.length < fetchLimit) {
+                    break;
+                }
+            }
+
+            if (directorSyncRunIdRef.current === runId) {
+                setSyncingDirectors(false);
+                if (updatedCount > 0) {
+                    const dbNote = firstDbError
+                        ? ` — DB save failed: ${firstDbError}`
+                        : ` and saved ${savedToDbCount.toLocaleString('en-GB')} to the companies table.`;
+                    setDirectorSyncProgress(
+                        `Full list sync complete: checked ${totalProcessed.toLocaleString('en-GB')} companies, updated ${updatedCount.toLocaleString('en-GB')}${dbNote}`
+                    );
+                } else if (checkedCount > 0) {
+                    setDirectorSyncProgress(
+                        `Full list sync complete: checked ${checkedCount.toLocaleString('en-GB')} companies against Companies House — all confirmation due dates and director names are already up to date.`
+                    );
+                } else {
+                    setDirectorSyncProgress('Could not retrieve live records from Companies House.');
+                }
+            }
+        } catch (err) {
+            if (directorSyncRunIdRef.current === runId) {
+                console.error('[Full List Director Sync Error]', err);
+                setSyncingDirectors(false);
+                setError(err.message || 'Failed during full-list sync.');
             }
         }
     };
@@ -402,7 +583,6 @@ export default function RadioStation() {
 
         let fileHandle = null;
 
-        // Open folder/file picker IMMEDIATELY while user click gesture is still active
         if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
             try {
                 fileHandle = await window.showSaveFilePicker({
@@ -431,13 +611,13 @@ export default function RadioStation() {
             let cursor = null;
             let allRows = [];
 
-            // Map any in-memory synced director names in case DB hasn't been synced for all rows yet
             const inMemoryDirectorMap = new Map();
             supabaseCompanies.forEach((c) => {
-                if (c.first_name || c.last_name) {
+                if (c.first_name || c.last_name || c.next_confirmation_statement) {
                     inMemoryDirectorMap.set(c.id ?? c.company_number, {
                         first_name: c.first_name || '',
                         last_name: c.last_name || '',
+                        next_confirmation_statement: c.next_confirmation_statement || null,
                     });
                 }
             });
@@ -466,6 +646,8 @@ export default function RadioStation() {
                         ...row,
                         first_name: row.first_name || mem?.first_name || '',
                         last_name: row.last_name || mem?.last_name || '',
+                        next_confirmation_statement:
+                            mem?.next_confirmation_statement || row.next_confirmation_statement || null,
                     };
                 });
 
@@ -630,7 +812,12 @@ export default function RadioStation() {
     };
 
     // ─── Fetch companies from Supabase using Cursor Pagination ───
-    const fetchSupabaseCompanies = async (targetPage = 1, dueSoonOnly = false, customCursors = pageCursors) => {
+    const fetchSupabaseCompanies = async (
+        targetPage = 1,
+        dueSoonOnly = false,
+        customCursors = pageCursors,
+        forceRefreshCount = false
+    ) => {
         directorSyncRunIdRef.current += 1;
         setSyncingDirectors(false);
         setDirectorSyncProgress('');
@@ -639,15 +826,20 @@ export default function RadioStation() {
         setExportMessage(null);
 
         try {
-            const cursor = customCursors[targetPage - 1] || null;
+            const cursor = targetPage === 1 ? null : customCursors[targetPage - 1] || null;
             const url = buildCompaniesCursorUrl(dueSoonOnly, itemsPerPage, cursor);
+
+            // Only request total row count on Page 1 (unfiltered by cursor) so `totalPages` represents
+            // the full dataset rather than shrinking as the cursor moves forward.
+            const shouldFetchTotalCount = targetPage === 1 || forceRefreshCount || plannedCount === null;
+            const requestHeaders = { ...supabaseHeaders };
+            if (shouldFetchTotalCount) {
+                requestHeaders.Prefer = dueSoonOnly ? 'count=exact' : 'count=planned';
+            }
 
             const res = await fetch(url, {
                 method: 'GET',
-                headers: {
-                    ...supabaseHeaders,
-                    Prefer: 'count=planned',
-                },
+                headers: requestHeaders,
             });
 
             if (!res.ok) {
@@ -655,12 +847,14 @@ export default function RadioStation() {
                 throw new Error(`Supabase Error (${res.status}): ${errorText}`);
             }
 
-            const contentRange = res.headers.get('content-range');
-            if (contentRange && contentRange.includes('/')) {
-                const total = parseInt(contentRange.split('/')[1], 10);
-                setPlannedCount(!isNaN(total) && total > 0 ? total : null);
-            } else {
-                setPlannedCount(null);
+            if (shouldFetchTotalCount) {
+                const contentRange = res.headers.get('content-range');
+                if (contentRange && contentRange.includes('/')) {
+                    const total = parseInt(contentRange.split('/')[1], 10);
+                    if (!isNaN(total) && total >= 0) {
+                        setPlannedCount(total);
+                    }
+                }
             }
 
             const data = await res.json();
@@ -828,7 +1022,6 @@ export default function RadioStation() {
     const handleDeleteCharge = async (id) => {
         setChargesError(null);
         setChargesSuccess(null);
-        setChargeSaving(true);
 
         try {
             const res = await fetch(`${SUPABASE_URL}/rest/v1/charges?id=eq.${id}`, {
@@ -842,15 +1035,10 @@ export default function RadioStation() {
             }
 
             setCharges((prev) => prev.filter((c) => c.id !== id));
-            if (editingChargeId === id) {
-                setEditingChargeId(null);
-            }
             setChargesSuccess('Charge deleted.');
         } catch (err) {
             console.error('[Delete charge error]', err);
             setChargesError(err.message || 'Failed to delete charge.');
-        } finally {
-            setChargeSaving(false);
         }
     };
 
@@ -988,7 +1176,6 @@ export default function RadioStation() {
     const handleDeleteCost = async (id) => {
         setCostsError(null);
         setCostsSuccess(null);
-        setCostSaving(true);
 
         try {
             const res = await fetch(`${SUPABASE_URL}/rest/v1/cost?id=eq.${id}`, {
@@ -1002,1055 +1189,1526 @@ export default function RadioStation() {
             }
 
             setCosts((prev) => prev.filter((c) => c.id !== id));
-            if (editingCostId === id) {
-                setEditingCostId(null);
-            }
             setCostsSuccess('Cost deleted.');
         } catch (err) {
             console.error('[Delete cost error]', err);
             setCostsError(err.message || 'Failed to delete cost.');
-        } finally {
-            setCostSaving(false);
         }
     };
 
-    // ─── Format Companies House officer name ("SURNAME, First Name" -> "First Name Surname") ───
-    const formatOfficerName = (name) => {
-        if (!name) return '';
-        if (name.includes(',')) {
-            const [surname, ...rest] = name.split(',');
-            const firstNames = rest.join(',').trim();
-            const formattedSurname = surname
-                .trim()
-                .toLowerCase()
-                .replace(/\b\w/g, (char) => char.toUpperCase());
-            return `${firstNames} ${formattedSurname}`.trim();
-        }
-        return name;
-    };
-
-    // ─── Companies House search (Uses /api/ch proxy on both Local and Live) ───
+    // ─── Companies House Search ───
     const handleSearch = async (e) => {
         e.preventDefault();
         const trimmed = query.trim();
-        if (!trimmed) {
-            setError('Please enter a company name or company number.');
-            setCompany(null);
-            setHasSearched(true);
-            return;
-        }
+        if (!trimmed) return;
 
         setLoading(true);
         setError(null);
         setCompany(null);
         setHasSearched(true);
 
+        const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
+        const headers = {
+            Authorization: authHeader,
+            Accept: 'application/json',
+        };
+
         try {
-            const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
-            const headers = {
-                Authorization: authHeader,
-                Accept: 'application/json',
-            };
+            let companyNumber = normalizeCompanyNumber(trimmed);
 
-            const searchUrl = `${CH_API_BASE}/search/companies?q=${encodeURIComponent(trimmed)}`;
-            const res = await fetch(searchUrl, { headers });
+            if (!/^[A-Z0-9]{8}$/.test(companyNumber)) {
+                const searchUrl = `${CH_API_BASE}/search/companies?q=${encodeURIComponent(trimmed)}&items_per_page=1`;
+                const searchRes = await fetch(searchUrl, { headers, cache: 'no-store' });
 
-            if (!res.ok) {
-                if (res.status === 401) throw new Error('Unauthorized. Check your Companies House API key.');
-                if (res.status === 404) throw new Error('No companies found.');
-                if (res.status === 403) throw new Error('Forbidden. Check that your domain is allowed for this API key.');
-                throw new Error(`Search failed (${res.status}).`);
-            }
-
-            const contentType = res.headers.get('content-type') || '';
-            if (!contentType.includes('application/json')) {
-                throw new Error('Live proxy (/api/ch) is not configured on your host yet. Add the rewrite rule for /api/ch.');
-            }
-
-            const data = await res.json();
-            const items = data.items || [];
-
-            if (items.length === 0) {
-                setError('No companies found matching that search.');
-                return;
-            }
-
-            const raw = items[0];
-            let confirmationStatement = null;
-            let directors = [];
-
-            if (raw.company_number) {
-                const companyNum = encodeURIComponent(raw.company_number);
-                const [profileResult, officersResult] = await Promise.allSettled([
-                    fetch(`${CH_API_BASE}/company/${companyNum}`, { headers }),
-                    fetch(`${CH_API_BASE}/company/${companyNum}/officers`, { headers }),
-                ]);
-
-                if (profileResult.status === 'fulfilled' && profileResult.value.ok) {
-                    try {
-                        const profileData = await profileResult.value.json();
-                        confirmationStatement = profileData.confirmation_statement || null;
-                    } catch (profileErr) {
-                        console.warn('[CH Profile Parse Warning]', profileErr);
-                    }
-                } else if (profileResult.status === 'rejected') {
-                    console.warn('[CH Profile Fetch Warning]', profileResult.reason);
+                if (!searchRes.ok) {
+                    const errBody = await searchRes.text();
+                    throw new Error(`Search failed (${searchRes.status}): ${errBody.slice(0, 150)}`);
                 }
 
-                if (officersResult.status === 'fulfilled' && officersResult.value.ok) {
-                    try {
-                        const officersData = await officersResult.value.json();
-                        const officerItems = officersData.items || [];
-                        directors = officerItems
-                            .filter(
-                                (officer) =>
-                                    !officer.resigned_on &&
-                                    (officer.officer_role || '').toLowerCase().includes('director')
-                            )
-                            .map((officer) => formatOfficerName(officer.name))
-                            .filter(Boolean);
-                    } catch (officersErr) {
-                        console.warn('[CH Officers Parse Warning]', officersErr);
-                    }
-                } else if (officersResult.status === 'rejected') {
-                    console.warn('[CH Officers Fetch Warning]', officersResult.reason);
+                const searchData = await searchRes.json();
+                if (!searchData.items || searchData.items.length === 0) {
+                    setError(`No company found matching "${trimmed}".`);
+                    setLoading(false);
+                    return;
                 }
+                companyNumber = normalizeCompanyNumber(searchData.items[0].company_number);
             }
 
-            setCompany({
-                title: raw.title,
-                company_number: raw.company_number,
-                address_snippet: raw.address_snippet,
-                confirmation_statement: confirmationStatement,
-                directors,
-            });
+            const profileUrl = `${CH_API_BASE}/company/${encodeURIComponent(companyNumber)}`;
+            const profileRes = await fetch(profileUrl, { headers, cache: 'no-store' });
+
+            if (!profileRes.ok) {
+                if (profileRes.status === 404) {
+                    throw new Error(`Company number "${companyNumber}" was not found.`);
+                }
+                const errBody = await profileRes.text();
+                throw new Error(`Profile lookup failed (${profileRes.status}): ${errBody.slice(0, 150)}`);
+            }
+
+            const profileData = await profileRes.json();
+            setCompany(profileData);
         } catch (err) {
-            console.error('[CH Search Error]', err);
-            setError(err.message || 'Could not retrieve company details.');
+            console.error('[Companies House API Error]', err);
+            setError(err.message || 'An unexpected error occurred.');
         } finally {
             setLoading(false);
         }
     };
 
-    const formatCurrency = (amount) => {
-        return new Intl.NumberFormat('en-GB', {
-            style: 'currency',
-            currency: 'GBP',
-        }).format(Number(amount || 0));
+    const formatDate = (dateStr) => {
+        if (!dateStr) return 'N/A';
+        const d = new Date(dateStr);
+        if (isNaN(d.getTime())) return dateStr;
+        return d.toLocaleDateString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+        });
     };
 
-    const formatDate = (dateString) => {
-        if (!dateString) return 'Not available';
-        const date = new Date(dateString);
-        if (isNaN(date.getTime())) return dateString;
-        return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+    const formatCurrency = (val) => {
+        const num = Number(val ?? 0);
+        return `£${num.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     };
 
-    const isDueWithinThreeMonths = (dateString) => {
-        if (!dateString) return false;
-        const dueDate = new Date(dateString);
-        const today = new Date();
-        const threeMonthsFromNow = new Date();
-        threeMonthsFromNow.setMonth(today.getMonth() + 3);
-        dueDate.setHours(0, 0, 0, 0);
-        today.setHours(0, 0, 0, 0);
-        threeMonthsFromNow.setHours(0, 0, 0, 0);
-        return dueDate >= today && dueDate <= threeMonthsFromNow;
+    const formatAddress = (addr) => {
+        if (!addr) return 'N/A';
+        return [
+            addr.premises,
+            addr.address_line_1,
+            addr.address_line_2,
+            addr.locality,
+            addr.region,
+            addr.postal_code,
+            addr.country,
+        ]
+            .filter(Boolean)
+            .join(', ');
     };
 
-    const handleViewChange = (newView) => {
-        directorSyncRunIdRef.current += 1;
-        setView(newView);
+    const switchView = (targetView) => {
+        setView(targetView);
         setSelectedCompany(null);
         setError(null);
         setExportMessage(null);
-        setSyncingDirectors(false);
-        setDirectorSyncProgress('');
-        setCompany(null);
-        setHasSearched(false);
-        setPage(1);
-        setPageCursors([null]);
-        setHasMorePages(false);
-        setPlannedCount(null);
-        setSupabaseCompanies([]);
         setMobileMenuOpen(false);
-        setChargesError(null);
-        setChargesSuccess(null);
-        setEditingChargeId(null);
-        setCostsError(null);
-        setCostsSuccess(null);
-        setEditingCostId(null);
-
-        if (newView === 'companies') {
-            fetchSupabaseCompanies(1, false, [null]);
-        } else if (newView === 'dueSoon') {
-            fetchSupabaseCompanies(1, true, [null]);
-        } else if (newView === 'charges') {
+        if (targetView === 'companies' || targetView === 'dueSoon') {
+            const resetCursors = [null];
+            setPageCursors(resetCursors);
+            setHasMorePages(false);
+            setPlannedCount(null);
+            fetchSupabaseCompanies(1, targetView === 'dueSoon', resetCursors, true);
+        } else if (targetView === 'charges') {
             fetchCharges();
-        } else if (newView === 'costs') {
+        } else if (targetView === 'costs') {
             fetchCosts();
         }
     };
 
-    // ─── LOGIN PAGE ───
+    // Ensure totalPages never displays lower than the current page (or page + 1 when more pages exist)
+    const rawTotalPages = plannedCount && plannedCount > 0 ? Math.ceil(plannedCount / itemsPerPage) : null;
+    const minKnownPages = hasMorePages ? page + 1 : page;
+    const totalPages = rawTotalPages ? Math.max(rawTotalPages, minKnownPages) : null;
+
+    const renderPaginationBar = (marginStyle) => (
+        <div style={{ ...styles.pagination, ...marginStyle }}>
+            <button
+                disabled={page <= 1 || loading}
+                onClick={() => fetchSupabaseCompanies(page - 1, view === 'dueSoon')}
+                style={{
+                    ...styles.pageButton,
+                    opacity: page <= 1 || loading ? 0.5 : 1,
+                    cursor: page <= 1 || loading ? 'not-allowed' : 'pointer',
+                }}
+            >
+                Previous
+            </button>
+            <span style={styles.pageInfo}>
+                Page {page.toLocaleString('en-GB')}
+                {totalPages
+                    ? ` of ${totalPages.toLocaleString('en-GB')}`
+                    : hasMorePages
+                        ? ' of many'
+                        : ''}
+            </span>
+            <button
+                disabled={!hasMorePages || loading}
+                onClick={() => fetchSupabaseCompanies(page + 1, view === 'dueSoon')}
+                style={{
+                    ...styles.pageButton,
+                    opacity: !hasMorePages || loading ? 0.5 : 1,
+                    cursor: !hasMorePages || loading ? 'not-allowed' : 'pointer',
+                }}
+            >
+                Next
+            </button>
+        </div>
+    );
+
+    // ─── Login Screen ───
     if (!isAuthenticated) {
         return (
-            <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: '#030511', margin: 0, fontFamily: 'Segoe UI, sans-serif', overflowX: 'hidden' }}>
-                <div style={{ flex: 1, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: isMobile ? '24px 16px' : '40px 20px', boxSizing: 'border-box' }}>
-                    <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '24px 20px' : '32px', boxSizing: 'border-box' }}>
-                        <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '1.8rem', marginTop: 0, marginBottom: '8px', textAlign: 'center' }}>
-                            Company Services
-                        </h1>
-                        <p style={{ color: '#a0a4b8', fontSize: '0.95rem', marginTop: 0, marginBottom: '28px', textAlign: 'center' }}>
-                            Sign in to access automated company confirmation statement filing
-                        </p>
+            <div style={styles.loginWrapper}>
+                <div style={styles.loginCard}>
+                    <img src={homeGif} alt="NoirSoft Logo" style={styles.loginLogo} />
+                    <h2 style={styles.loginTitle}>Admin Portal Login</h2>
+                    <p style={styles.loginSubtitle}>Sign in to access the Companies House & Database dashboard</p>
 
-                        <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                <label htmlFor="username" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Email</label>
-                                <input
-                                    id="username"
-                                    type="email"
-                                    value={username}
-                                    onChange={(e) => setUsername(e.target.value)}
-                                    placeholder="Enter email"
-                                    autoComplete="username"
-                                    required
-                                    style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                />
-                            </div>
+                    <form onSubmit={handleLogin} style={styles.loginForm}>
+                        <div style={styles.inputGroup}>
+                            <label style={styles.label}>Email</label>
+                            <input
+                                type="email"
+                                value={username}
+                                onChange={(e) => setUsername(e.target.value)}
+                                placeholder="Sales@noirsoft.net"
+                                required
+                                style={styles.loginInput}
+                            />
+                        </div>
 
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                <label htmlFor="password" style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Password</label>
-                                <input
-                                    id="password"
-                                    type="password"
-                                    value={password}
-                                    onChange={(e) => setPassword(e.target.value)}
-                                    placeholder="••••••••"
-                                    autoComplete="current-password"
-                                    required
-                                    style={{ width: '100%', boxSizing: 'border-box', padding: '12px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                />
-                            </div>
+                        <div style={styles.inputGroup}>
+                            <label style={styles.label}>Password</label>
+                            <input
+                                type="password"
+                                value={password}
+                                onChange={(e) => setPassword(e.target.value)}
+                                placeholder="••••••••"
+                                required
+                                style={styles.loginInput}
+                            />
+                        </div>
 
-                            {authError && (
-                                <p style={{ color: '#ff6b6b', fontSize: '0.9rem', margin: 0, textAlign: 'center' }}>
-                                    {authError}
-                                </p>
-                            )}
+                        {authError && <div style={styles.loginError}>{authError}</div>}
 
-                            <button
-                                type="submit"
-                                style={{ marginTop: '8px', width: '100%', padding: '12px 24px', fontSize: '1rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: 'pointer' }}
-                            >
-                                Sign In
-                            </button>
-                        </form>
-                    </div>
+                        <button type="submit" style={styles.loginButton}>
+                            Sign In
+                        </button>
+                    </form>
                 </div>
-
-                {/* FOOTER */}
-                <footer style={{ borderTop: '1px solid #1a1c2e', padding: '24px 20px', textAlign: 'center', backgroundColor: '#030511', color: '#a0a4b8', fontSize: '0.9rem' }}>
-                    <p style={{ margin: '0 0 8px 0' }}>NOIRSOFT LTD &bull; Registration number 15337702</p>
-                    <p style={{ margin: 0 }}>Email: <a href="mailto:Sales@NoirSoft.net" style={{ color: '#58a6ff', textDecoration: 'none' }}>Sales@NoirSoft.net</a></p>
-                </footer>
             </div>
         );
     }
 
-    // ─── MAIN AUTHENTICATED APP ───
+    // ─── Authenticated Dashboard ───
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: '#030511', margin: 0, fontFamily: 'Segoe UI, sans-serif', overflowX: 'hidden' }}>
+        <div style={styles.pageWrapper}>
+            {/* Top Navigation Bar */}
+            <header style={{ ...styles.navbar, padding: isMobile ? '12px 16px' : '12px 32px' }}>
+                <div style={styles.navLeft}>
+                    <img
+                        src={homeGif}
+                        alt="Logo"
+                        style={{ ...styles.navLogo, height: isMobile ? '44px' : '56px' }}
+                        onClick={() => switchView('search')}
+                    />
+                    <span style={{ ...styles.navBrand, fontSize: isMobile ? '15px' : '18px' }}>
+                        NoirSoft Admin
+                    </span>
+                </div>
 
-            {/* MOBILE TOP BAR */}
-            {isMobile && (
-                <header style={{ width: '100%', backgroundColor: '#030511', borderBottom: '1px solid #1a1c2e', boxSizing: 'border-box' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 16px' }}>
-                        <h2 style={{ color: '#ffffff', fontSize: '1.15rem', margin: 0 }}>Company Services</h2>
+                {isMobile ? (
+                    <button
+                        type="button"
+                        onClick={() => setMobileMenuOpen((prev) => !prev)}
+                        aria-label="Toggle Menu"
+                        style={styles.hamburgerButton}
+                    >
+                        {mobileMenuOpen ? '✕' : '☰'}
+                    </button>
+                ) : (
+                    <nav style={styles.navLinks}>
                         <button
-                            type="button"
-                            onClick={() => setMobileMenuOpen((prev) => !prev)}
-                            aria-label="Toggle navigation menu"
-                            style={{ padding: '8px 12px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer' }}
+                            onClick={() => switchView('search')}
+                            style={{
+                                ...styles.navButton,
+                                ...(view === 'search' ? styles.navButtonActive : {}),
+                            }}
                         >
-                            {mobileMenuOpen ? '✕ Close' : '☰ Menu'}
+                            CH Search
                         </button>
-                    </div>
+                        <button
+                            onClick={() => switchView('companies')}
+                            style={{
+                                ...styles.navButton,
+                                ...(view === 'companies' ? styles.navButtonActive : {}),
+                            }}
+                        >
+                            Companies
+                        </button>
+                        <button
+                            onClick={() => switchView('dueSoon')}
+                            style={{
+                                ...styles.navButton,
+                                ...(view === 'dueSoon' ? styles.navButtonActive : {}),
+                            }}
+                        >
+                            Confirmation Due
+                        </button>
+                        <button
+                            onClick={() => switchView('charges')}
+                            style={{
+                                ...styles.navButton,
+                                ...(view === 'charges' ? styles.navButtonActive : {}),
+                            }}
+                        >
+                            Manage Charges
+                        </button>
+                        <button
+                            onClick={() => switchView('costs')}
+                            style={{
+                                ...styles.navButton,
+                                ...(view === 'costs' ? styles.navButtonActive : {}),
+                            }}
+                        >
+                            Manage Costs
+                        </button>
+                        <button onClick={handleLogout} style={styles.logoutButton}>
+                            Logout
+                        </button>
+                    </nav>
+                )}
+            </header>
 
-                    {/* MOBILE COLLAPSIBLE NAV DRAWER */}
-                    {mobileMenuOpen && (
-                        <nav style={{ padding: '12px 16px 20px 16px', borderTop: '1px solid #1a1c2e', backgroundColor: '#0d1020', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                            <button onClick={() => handleViewChange('search')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'search' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'search' ? 600 : 400 }}>Company filing search</button>
-                            <button onClick={() => handleViewChange('companies')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'companies' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'companies' ? 600 : 400 }}>List of companies</button>
-                            <button onClick={() => handleViewChange('dueSoon')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'dueSoon' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'dueSoon' ? 600 : 400 }}>Get Confirmation Statements due within 3 months</button>
-
-                            <div style={{ paddingTop: '12px', borderTop: '1px solid #1a1c2e', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.8rem', textTransform: 'uppercase', letterSpacing: '0.6px', fontWeight: 700 }}>Maintain</span>
-                                <button onClick={() => handleViewChange('charges')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'charges' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'charges' ? 600 : 400 }}>Manage charges</button>
-                                <button onClick={() => handleViewChange('costs')} style={{ background: 'none', border: 'none', padding: '6px 0', textAlign: 'left', color: view === 'costs' ? '#ffffff' : '#58a6ff', fontSize: '1.05rem', cursor: 'pointer', fontWeight: view === 'costs' ? 600 : 400 }}>Manage costs</button>
-                            </div>
-
-                            <div style={{ paddingTop: '14px', borderTop: '1px solid #1a1c2e', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                                <p style={{ margin: 0, color: '#a0a4b8', fontSize: '0.85rem', wordBreak: 'break-word' }}>
-                                    Signed in as <strong style={{ color: '#ffffff' }}>{ADMIN_UID}</strong>
-                                </p>
-                                <button
-                                    onClick={handleLogout}
-                                    style={{ padding: '8px 14px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ff6b6b', cursor: 'pointer' }}
-                                >
-                                    Sign out
-                                </button>
-                            </div>
-                        </nav>
-                    )}
-                </header>
+            {/* Mobile Dropdown Navigation Drawer */}
+            {isMobile && mobileMenuOpen && (
+                <div style={styles.mobileDrawer}>
+                    <button
+                        onClick={() => switchView('search')}
+                        style={{
+                            ...styles.mobileNavButton,
+                            ...(view === 'search' ? styles.navButtonActive : {}),
+                        }}
+                    >
+                        CH Search
+                    </button>
+                    <button
+                        onClick={() => switchView('companies')}
+                        style={{
+                            ...styles.mobileNavButton,
+                            ...(view === 'companies' ? styles.navButtonActive : {}),
+                        }}
+                    >
+                        Companies
+                    </button>
+                    <button
+                        onClick={() => switchView('dueSoon')}
+                        style={{
+                            ...styles.mobileNavButton,
+                            ...(view === 'dueSoon' ? styles.navButtonActive : {}),
+                        }}
+                    >
+                        Confirmation Due
+                    </button>
+                    <button
+                        onClick={() => switchView('charges')}
+                        style={{
+                            ...styles.mobileNavButton,
+                            ...(view === 'charges' ? styles.navButtonActive : {}),
+                        }}
+                    >
+                        Manage Charges
+                    </button>
+                    <button
+                        onClick={() => switchView('costs')}
+                        style={{
+                            ...styles.mobileNavButton,
+                            ...(view === 'costs' ? styles.navButtonActive : {}),
+                        }}
+                    >
+                        Manage Costs
+                    </button>
+                    <button onClick={handleLogout} style={styles.mobileLogoutButton}>
+                        Logout
+                    </button>
+                </div>
             )}
 
-            <div style={{ display: 'flex', flex: 1, flexDirection: isMobile ? 'column' : 'row' }}>
+            {/* Main Content */}
+            <main style={{ ...styles.container, padding: isMobile ? '16px 12px 48px' : '28px 20px 60px' }}>
+                {/* Live Financial Summary Bar (from `transactions` table) */}
+                <div style={styles.statsBar}>
+                    <div style={styles.statCard}>
+                        <span style={styles.statLabel}>Total Taken</span>
+                        <span style={styles.statValue}>
+                            {statsLoading ? '...' : formatCurrency(stats.total_taken)}
+                        </span>
+                    </div>
+                    <div style={styles.statCard}>
+                        <span style={styles.statLabel}>Total Transactions</span>
+                        <span style={styles.statValue}>
+                            {statsLoading ? '...' : stats.total_transactions.toLocaleString('en-GB')}
+                        </span>
+                    </div>
+                    <div style={styles.statCard}>
+                        <span style={styles.statLabel}>Total Cost</span>
+                        <span style={{ ...styles.statValue, color: '#b45309' }}>
+                            {statsLoading ? '...' : formatCurrency(stats.total_cost)}
+                        </span>
+                    </div>
+                    <div style={styles.statCard}>
+                        <span style={styles.statLabel}>Total Profit</span>
+                        <span
+                            style={{
+                                ...styles.statValue,
+                                color: stats.total_profit >= 0 ? '#065f46' : '#991b1b',
+                            }}
+                        >
+                            {statsLoading ? '...' : formatCurrency(stats.total_profit)}
+                        </span>
+                    </div>
+                </div>
 
-                {/* DESKTOP SIDEBAR */}
-                {!isMobile && (
-                    <div style={{ width: '250px', flexShrink: 0, padding: '40px 20px', backgroundColor: '#030511', borderRight: '1px solid #1a1c2e', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '20px', boxSizing: 'border-box' }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <h2 style={{ color: '#ffffff', fontSize: '1.2rem', marginTop: 0, marginBottom: '10px' }}>Company Services</h2>
-                            <button onClick={() => handleViewChange('search')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'search' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'search' ? 600 : 400 }}>Company filing search</button>
-                            <button onClick={() => handleViewChange('companies')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'companies' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'companies' ? 600 : 400 }}>List of companies</button>
-                            <button onClick={() => handleViewChange('dueSoon')} style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left', color: view === 'dueSoon' ? '#ffffff' : '#58a6ff', fontSize: '1.1rem', cursor: 'pointer', fontWeight: view === 'dueSoon' ? 600 : 400 }}>Get Confirmation Statements due within 3 months</button>
-                        </div>
-
-                        {/* USER & SIGN OUT */}
-                        <div style={{ paddingTop: '20px', borderTop: '1px solid #1a1c2e', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                            <p style={{ margin: 0, color: '#a0a4b8', fontSize: '0.85rem', wordBreak: 'break-word' }}>
-                                Signed in as<br />
-                                <strong style={{ color: '#ffffff' }}>{ADMIN_UID}</strong>
+                {/* VIEW 1: COMPANIES HOUSE LIVE SEARCH */}
+                {view === 'search' && (
+                    <>
+                        <div style={styles.header}>
+                            <h1 style={{ ...styles.title, fontSize: isMobile ? '22px' : '26px' }}>
+                                UK Company Confirmation Statement Lookup
+                            </h1>
+                            <p style={styles.subtitle}>
+                                Search by company name or 8-character Companies House number
                             </p>
-                            <button
-                                onClick={handleLogout}
-                                style={{ padding: '10px 14px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ff6b6b', cursor: 'pointer', textAlign: 'center' }}
-                            >
-                                Sign out
-                            </button>
                         </div>
+
+                        <form
+                            onSubmit={handleSearch}
+                            style={{
+                                ...styles.form,
+                                flexDirection: isMobile ? 'column' : 'row',
+                            }}
+                        >
+                            <input
+                                type="text"
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                placeholder="e.g. Tesco PLC or 00445790"
+                                style={styles.input}
+                                disabled={loading}
+                            />
+                            <button
+                                type="submit"
+                                style={{
+                                    ...styles.button,
+                                    width: isMobile ? '100%' : 'auto',
+                                    opacity: loading || !query.trim() ? 0.6 : 1,
+                                    cursor: loading || !query.trim() ? 'not-allowed' : 'pointer',
+                                }}
+                                disabled={loading || !query.trim()}
+                            >
+                                {loading ? 'Searching...' : 'Search'}
+                            </button>
+                        </form>
+
+                        {error && (
+                            <div style={styles.errorBox}>
+                                <strong>Error:</strong> {error}
+                            </div>
+                        )}
+
+                        {company && (
+                            <div style={{ ...styles.card, padding: isMobile ? '16px' : '24px' }}>
+                                <div style={styles.cardHeader}>
+                                    <h2 style={{ ...styles.companyName, fontSize: isMobile ? '18px' : '22px' }}>
+                                        {company.company_name}
+                                    </h2>
+                                    <span
+                                        style={{
+                                            ...styles.badge,
+                                            backgroundColor: company.company_status === 'active' ? '#dcfce7' : '#fee2e2',
+                                            color: company.company_status === 'active' ? '#166534' : '#991b1b',
+                                        }}
+                                    >
+                                        {company.company_status?.toUpperCase() || 'UNKNOWN'}
+                                    </span>
+                                </div>
+
+                                <p style={styles.companyMeta}>
+                                    Company Number: <strong>{company.company_number}</strong> • Incorporated:{' '}
+                                    {formatDate(company.date_of_creation)}
+                                </p>
+
+                                {company.confirmation_statement ? (
+                                    <div
+                                        style={{
+                                            ...styles.highlightBox,
+                                            backgroundColor: company.confirmation_statement.overdue ? '#fef2f2' : '#eff6ff',
+                                            borderColor: company.confirmation_statement.overdue ? '#fecaca' : '#bfdbfe',
+                                        }}
+                                    >
+                                        <div style={styles.highlightLabel}>NEXT CONFIRMATION STATEMENT DUE</div>
+                                        <div
+                                            style={{
+                                                ...styles.highlightDate,
+                                                fontSize: isMobile ? '20px' : '24px',
+                                                color: company.confirmation_statement.overdue ? '#dc2626' : '#1d4ed8',
+                                            }}
+                                        >
+                                            {formatDate(company.confirmation_statement.next_due)}
+                                            {company.confirmation_statement.overdue && ' (OVERDUE)'}
+                                        </div>
+                                        <div style={styles.subDetails}>
+                                            <span>
+                                                Next made up to: <strong>{formatDate(company.confirmation_statement.next_made_up_to)}</strong>
+                                            </span>
+                                            <span>
+                                                Last made up to: <strong>{formatDate(company.confirmation_statement.last_made_up_to)}</strong>
+                                            </span>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div style={styles.neutralBox}>
+                                        No confirmation statement schedule applies to this entity type ({company.type}).
+                                    </div>
+                                )}
+
+                                <div style={styles.detailsSection}>
+                                    <div style={styles.detailRow}>
+                                        <span style={styles.detailLabel}>Company Type:</span>
+                                        <span>{company.type || 'N/A'}</span>
+                                    </div>
+                                    <div style={styles.detailRow}>
+                                        <span style={styles.detailLabel}>Registered Office:</span>
+                                        <span>{formatAddress(company.registered_office_address)}</span>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {!loading && !company && !error && !hasSearched && (
+                            <div style={styles.placeholder}>
+                                Enter a UK company name or registration number above to check its confirmation statement due date.
+                            </div>
+                        )}
+                    </>
+                )}
+
+                {/* VIEW 2 & 3: SUPABASE COMPANIES / DUE SOON */}
+                {(view === 'companies' || view === 'dueSoon') && (
+                    <div>
+                        <div style={styles.listHeader}>
+                            <div>
+                                <h1 style={{ ...styles.title, fontSize: isMobile ? '22px' : '26px', marginBottom: '4px' }}>
+                                    {view === 'dueSoon'
+                                        ? 'Confirmation Statements Due (Next 3 Months)'
+                                        : 'All Companies in Database'}
+                                </h1>
+                                <p style={{ ...styles.subtitle, margin: 0 }}>
+                                    {view === 'dueSoon'
+                                        ? 'Showing companies with an email address due within the next 3 months'
+                                        : 'Showing stored company records'}
+                                    {plannedCount
+                                        ? ` (${view === 'companies' ? '~' : ''}${plannedCount.toLocaleString('en-GB')} total)`
+                                        : ''}
+                                </p>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                {view === 'dueSoon' && !syncingDirectors && (
+                                    <button
+                                        onClick={() => enrichDueSoonDirectors()}
+                                        disabled={loading || supabaseCompanies.length === 0}
+                                        style={{
+                                            ...styles.refreshButton,
+                                            backgroundColor: '#eff6ff',
+                                            borderColor: '#bfdbfe',
+                                            color: '#1d4ed8',
+                                            opacity: loading || supabaseCompanies.length === 0 ? 0.6 : 1,
+                                            cursor: loading || supabaseCompanies.length === 0 ? 'not-allowed' : 'pointer',
+                                        }}
+                                    >
+                                        Sync All Directors
+                                    </button>
+                                )}
+
+                                {view === 'dueSoon' && syncingDirectors && (
+                                    <button
+                                        onClick={handleStopDirectorSync}
+                                        style={{
+                                            ...styles.refreshButton,
+                                            backgroundColor: '#fef2f2',
+                                            borderColor: '#fecaca',
+                                            color: '#dc2626',
+                                        }}
+                                    >
+                                        Stop Sync
+                                    </button>
+                                )}
+
+                                <button
+                                    onClick={() => handleExportCSV(view === 'dueSoon')}
+                                    disabled={loading || exporting}
+                                    style={{
+                                        ...styles.exportButton,
+                                        opacity: loading || exporting ? 0.6 : 1,
+                                        cursor: loading || exporting ? 'not-allowed' : 'pointer',
+                                    }}
+                                >
+                                    {exporting ? 'Exporting CSV...' : 'Export to CSV'}
+                                </button>
+
+                                <button
+                                    onClick={() => {
+                                        const resetCursors = [null];
+                                        setPageCursors(resetCursors);
+                                        setHasMorePages(false);
+                                        setPlannedCount(null);
+                                        fetchSupabaseCompanies(1, view === 'dueSoon', resetCursors, true);
+                                    }}
+                                    disabled={loading}
+                                    style={styles.refreshButton}
+                                >
+                                    {loading ? 'Refreshing...' : 'Refresh'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {directorSyncProgress && (
+                            <div style={styles.infoBox}>
+                                {directorSyncProgress}
+                            </div>
+                        )}
+
+                        {exportMessage && (
+                            <div style={styles.successBox}>
+                                {exportMessage}
+                            </div>
+                        )}
+
+                        {error && (
+                            <div style={styles.errorBox}>
+                                <strong>Error:</strong> {error}
+                            </div>
+                        )}
+
+                        {selectedCompany ? (
+                            <div style={{ ...styles.card, padding: isMobile ? '16px' : '24px' }}>
+                                <button
+                                    onClick={() => setSelectedCompany(null)}
+                                    style={styles.backButton}
+                                >
+                                    ← Back to List
+                                </button>
+
+                                <h2 style={{ ...styles.companyName, fontSize: isMobile ? '18px' : '22px', marginTop: '12px' }}>
+                                    {selectedCompany.company_name || 'Unnamed Company'}
+                                </h2>
+
+                                <div style={styles.detailsSection}>
+                                    {Object.entries(selectedCompany).map(([key, val]) => (
+                                        <div key={key} style={styles.detailRow}>
+                                            <span style={styles.detailLabel}>{key}:</span>
+                                            <span style={{ wordBreak: 'break-word' }}>
+                                                {val !== null && val !== undefined && val !== '' ? String(val) : 'N/A'}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        ) : (
+                            <>
+                                {loading ? (
+                                    <div style={styles.placeholder}>Loading records from Supabase...</div>
+                                ) : supabaseCompanies.length === 0 ? (
+                                    <div style={styles.placeholder}>No matching companies found.</div>
+                                ) : (
+                                    <>
+                                        {/* Top Pagination Controls */}
+                                        {renderPaginationBar({ marginTop: 0, marginBottom: '16px' })}
+
+                                        <div style={styles.tableWrapper}>
+                                            <table style={styles.table}>
+                                                <thead>
+                                                    <tr>
+                                                        <th style={styles.th}>Company Name</th>
+                                                        <th style={styles.th}>Number</th>
+                                                        <th style={styles.th}>First Name</th>
+                                                        <th style={styles.th}>Last Name</th>
+                                                        <th style={styles.th}>Email</th>
+                                                        <th style={styles.th}>Next Confirmation Due</th>
+                                                        <th style={styles.th}>Action</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {supabaseCompanies.map((item, idx) => (
+                                                        <tr key={item.id || item.company_number || idx} style={styles.tr}>
+                                                            <td style={styles.td}>
+                                                                <strong>{item.company_name || 'N/A'}</strong>
+                                                            </td>
+                                                            <td style={styles.td}>{item.company_number || 'N/A'}</td>
+                                                            <td style={styles.td}>
+                                                                {item.first_name || (
+                                                                    <span style={{ color: '#9ca3af' }}>—</span>
+                                                                )}
+                                                            </td>
+                                                            <td style={styles.td}>
+                                                                {item.last_name || (
+                                                                    <span style={{ color: '#9ca3af' }}>—</span>
+                                                                )}
+                                                            </td>
+                                                            <td style={styles.td}>{item[COMPANY_EMAIL_COLUMN] || 'N/A'}</td>
+                                                            <td style={styles.td}>
+                                                                {formatDate(item.next_confirmation_statement)}
+                                                            </td>
+                                                            <td style={styles.td}>
+                                                                <button
+                                                                    onClick={() => setSelectedCompany(item)}
+                                                                    style={styles.viewDetailBtn}
+                                                                >
+                                                                    View Details
+                                                                </button>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+
+                                        {/* Bottom Pagination Controls */}
+                                        {renderPaginationBar({ marginTop: '20px', marginBottom: 0 })}
+                                    </>
+                                )}
+                            </>
+                        )}
                     </div>
                 )}
 
-                {/* MAINTAIN MENU PANEL (DESKTOP — POSITIONED NEXT TO MAIN SIDEBAR) */}
-                {!isMobile && (
-                    <aside style={{ width: '230px', flexShrink: 0, padding: '24px 16px', backgroundColor: '#030511', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
-                        <div style={{
-                            flex: 1,
-                            backgroundColor: '#080b18',
-                            border: '1px solid #1a1c2e',
-                            borderRadius: '10px',
-                            padding: '24px 18px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '16px',
-                            boxSizing: 'border-box',
-                        }}>
-                            <h2 style={{ color: '#ffffff', fontSize: '1.1rem', marginTop: 0, marginBottom: '4px', paddingBottom: '12px', borderBottom: '1px solid #1a1c2e' }}>
-                                Maintain
-                            </h2>
+                {/* VIEW 4: MANAGE CHARGES (`charges` table) */}
+                {view === 'charges' && (
+                    <div>
+                        <div style={styles.listHeader}>
+                            <div>
+                                <h1 style={{ ...styles.title, fontSize: isMobile ? '22px' : '26px', marginBottom: '4px' }}>
+                                    Manage Charges
+                                </h1>
+                                <p style={{ ...styles.subtitle, margin: 0 }}>
+                                    Create, update, or remove service charges in the <strong>charges</strong> table
+                                </p>
+                            </div>
                             <button
-                                onClick={() => handleViewChange('charges')}
-                                style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    textAlign: 'left',
-                                    color: view === 'charges' ? '#ffffff' : '#58a6ff',
-                                    fontSize: '1.02rem',
-                                    cursor: 'pointer',
-                                    fontWeight: view === 'charges' ? 600 : 400,
-                                }}
+                                onClick={fetchCharges}
+                                disabled={chargesLoading}
+                                style={styles.refreshButton}
                             >
-                                Manage charges
-                            </button>
-                            <button
-                                onClick={() => handleViewChange('costs')}
-                                style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    textAlign: 'left',
-                                    color: view === 'costs' ? '#ffffff' : '#58a6ff',
-                                    fontSize: '1.02rem',
-                                    cursor: 'pointer',
-                                    fontWeight: view === 'costs' ? 600 : 400,
-                                }}
-                            >
-                                Manage costs
+                                {chargesLoading ? 'Refreshing...' : 'Refresh'}
                             </button>
                         </div>
-                    </aside>
-                )}
 
-                {/* MAIN CONTENT */}
-                <div style={{ flex: 1, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-start', alignItems: 'center', padding: isMobile ? '16px 16px 32px 16px' : '24px 32px 40px 32px', boxSizing: 'border-box' }}>
+                        {chargesSuccess && <div style={styles.successBox}>{chargesSuccess}</div>}
+                        {chargesError && (
+                            <div style={styles.errorBox}>
+                                <strong>Error:</strong> {chargesError}
+                            </div>
+                        )}
 
-                    {/* STATS BAR (CALCULATED FROM `transactions` TABLE) */}
-                    <div style={{ width: '100%', display: 'flex', justifyContent: isMobile ? 'center' : 'flex-end', marginBottom: '24px' }}>
-                        <div style={
-                            isMobile
-                                ? {
-                                    width: '100%',
-                                    display: 'grid',
-                                    gridTemplateColumns: '1fr 1fr',
-                                    gap: '12px',
-                                    backgroundColor: '#0d1020',
-                                    border: '1px solid #1a1c2e',
-                                    borderRadius: '10px',
-                                    padding: '14px',
-                                    boxSizing: 'border-box',
-                                }
-                                : {
+                        <div style={{ ...styles.card, padding: isMobile ? '16px' : '20px', marginBottom: '20px' }}>
+                            <h3 style={{ margin: '0 0 12px', fontSize: '16px', color: '#111827' }}>Add New Charge</h3>
+                            <form
+                                onSubmit={handleAddCharge}
+                                style={{
                                     display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    gap: '20px',
-                                    backgroundColor: '#0d1020',
-                                    border: '1px solid #1a1c2e',
-                                    borderRadius: '10px',
-                                    padding: '12px 20px',
-                                }
-                        }>
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: isMobile ? 'flex-start' : 'flex-end' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Taken</span>
-                                <span style={{ color: '#58a6ff', fontSize: isMobile ? '1rem' : '1.1rem', fontWeight: 700 }}>
-                                    {statsLoading ? '...' : formatCurrency(stats.total_taken)}
-                                </span>
-                            </div>
-
-                            {!isMobile && <div style={{ width: '1px', height: '32px', backgroundColor: '#1a1c2e' }} />}
-
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: isMobile ? 'flex-start' : 'flex-end' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Transactions</span>
-                                <span style={{ color: '#ffffff', fontSize: isMobile ? '1rem' : '1.1rem', fontWeight: 700 }}>
-                                    {statsLoading ? '...' : stats.total_transactions.toLocaleString('en-GB')}
-                                </span>
-                            </div>
-
-                            {!isMobile && <div style={{ width: '1px', height: '32px', backgroundColor: '#1a1c2e' }} />}
-
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: isMobile ? 'flex-start' : 'flex-end' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Cost</span>
-                                <span style={{ color: '#ff6b6b', fontSize: isMobile ? '1rem' : '1.1rem', fontWeight: 700 }}>
-                                    {statsLoading ? '...' : formatCurrency(stats.total_cost)}
-                                </span>
-                            </div>
-
-                            {!isMobile && <div style={{ width: '1px', height: '32px', backgroundColor: '#1a1c2e' }} />}
-
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: isMobile ? 'flex-start' : 'flex-end' }}>
-                                <span style={{ color: '#a0a4b8', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Profit</span>
-                                <span style={{ color: stats.total_profit < 0 ? '#ff6b6b' : '#4ade80', fontSize: isMobile ? '1rem' : '1.1rem', fontWeight: 700 }}>
-                                    {statsLoading ? '...' : formatCurrency(stats.total_profit)}
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* SEARCH VIEW */}
-                    {view === 'search' && (
-                        <>
-                            <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>Automated company confirmation statement filing</h1>
-                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '24px', maxWidth: '600px' }}>Search for a company by name or company number to see when their confirmation statement is due.</p>
-                            <form onSubmit={handleSearch} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px', width: '100%', maxWidth: '600px', marginBottom: '20px' }}>
+                                    gap: '10px',
+                                    flexDirection: isMobile ? 'column' : 'row',
+                                }}
+                            >
                                 <input
                                     type="text"
-                                    value={query}
-                                    onChange={(e) => setQuery(e.target.value)}
-                                    placeholder="Company name or company number"
-                                    style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '12px 16px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', outline: 'none' }}
+                                    value={newChargeDesc}
+                                    onChange={(e) => setNewChargeDesc(e.target.value)}
+                                    placeholder="Description (e.g. Confirmation Statement Filing)"
+                                    style={{ ...styles.input, flex: 2 }}
+                                    disabled={chargeSaving}
+                                />
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={newChargeFee}
+                                    onChange={(e) => setNewChargeFee(e.target.value)}
+                                    placeholder="Fee (£)"
+                                    style={{ ...styles.input, flex: 1 }}
+                                    disabled={chargeSaving}
                                 />
                                 <button
                                     type="submit"
-                                    disabled={loading}
-                                    style={{ width: isMobile ? '100%' : 'auto', padding: '12px 24px', fontSize: '1rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.6 : 1 }}
+                                    disabled={chargeSaving}
+                                    style={{
+                                        ...styles.button,
+                                        width: isMobile ? '100%' : 'auto',
+                                        opacity: chargeSaving ? 0.6 : 1,
+                                        cursor: chargeSaving ? 'not-allowed' : 'pointer',
+                                    }}
                                 >
-                                    {loading ? 'Searching...' : 'Search'}
+                                    {chargeSaving ? 'Adding...' : 'Add Charge'}
                                 </button>
                             </form>
-                            {error && <p style={{ color: '#ff6b6b', fontSize: '0.95rem', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
-                            {company && (
-                                <div style={{ width: '100%', maxWidth: '600px', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '8px', wordBreak: 'break-word' }}>{company.title}</h2>
-                                    <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: '0 0 16px 0' }}>Company number: {company.company_number}</p>
-                                    <p style={{ color: '#ffffff', fontSize: '1rem', margin: '0 0 12px 0' }}>
-                                        <strong>Confirmation statement due:</strong>{' '}
-                                        {company.confirmation_statement?.next_due
-                                            ? formatDate(company.confirmation_statement.next_due)
-                                            : 'Not available'}
-                                    </p>
-                                    <p style={{ color: '#ffffff', fontSize: '1rem', margin: 0 }}>
-                                        <strong>{company.directors?.length === 1 ? 'Director' : 'Directors'}:</strong>{' '}
-                                        {company.directors && company.directors.length > 0
-                                            ? company.directors.join(', ')
-                                            : 'Not available'}
-                                    </p>
-                                    <p style={{ color: '#a0a4b8', fontSize: '0.85rem', marginTop: '16px', marginBottom: 0 }}>{company.address_snippet}</p>
-                                </div>
-                            )}
-                            {!hasSearched && (
-                                <>
-                                    {homeGif && (
-                                        <img
-                                            src={homeGif}
-                                            alt="home"
-                                            style={{ width: isMobile ? '90%' : '50%', maxWidth: '500px', maxHeight: '45vh', objectFit: 'contain', marginTop: '16px' }}
-                                        />
-                                    )}
-                                    <p style={{ color: '#ffffff', fontSize: isMobile ? '1rem' : '1.2rem', textAlign: 'center', marginTop: '24px', maxWidth: '500px' }}>Automatic reminders via email and one-click approvals</p>
-                                </>
-                            )}
-                        </>
-                    )}
+                        </div>
 
-                    {/* COMPANIES LIST VIEW */}
-                    {view === 'companies' && (
-                        <>
-                            <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>List of companies</h1>
-                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
-                                Showing records {(page - 1) * itemsPerPage + 1}–{(page - 1) * itemsPerPage + supabaseCompanies.length}
-                                {plannedCount ? ` (approx. ${plannedCount.toLocaleString('en-GB')} total)` : ''}.
-                            </p>
-
-                            {!selectedCompany && !loading && !error && supabaseCompanies.length > 0 && (
-                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleExportCSV(false)}
-                                        disabled={exporting}
-                                        style={{ padding: '10px 18px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: exporting ? 'not-allowed' : 'pointer', opacity: exporting ? 0.6 : 1 }}
-                                    >
-                                        {exporting ? 'Exporting...' : '⬇ Export to CSV'}
-                                    </button>
-                                </div>
-                            )}
-
-                            {exportMessage && <p style={{ color: '#4ade80', fontSize: '0.9rem', textAlign: 'center', marginTop: 0, marginBottom: '16px' }}>{exportMessage}</p>}
-                            {loading && <p style={{ color: '#58a6ff' }}>Loading database records...</p>}
-                            {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
-
-                            {!loading && !error && supabaseCompanies.length === 0 && (
-                                <p style={{ color: '#a0a4b8', textAlign: 'center' }}>No companies found in the database.</p>
-                            )}
-
-                            {!selectedCompany && !loading && !error && supabaseCompanies.length > 0 && (
-                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', flexDirection: 'column' }}>
-
-                                    {/* Scrollable List Container */}
-                                    <div style={{
-                                        maxHeight: isMobile ? '55vh' : '60vh',
-                                        overflowY: 'auto',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: '12px',
-                                        paddingRight: isMobile ? '4px' : '10px',
-                                        marginBottom: '20px'
-                                    }}>
-                                        {supabaseCompanies.map((c) => (
-                                            <button key={c.id ?? c.company_number} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
-                                                    <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
-                                                    {isDueWithinThreeMonths(c.next_confirmation_statement) && (
-                                                        <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due soon</span>
-                                                    )}
-                                                </div>
-                                                <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Company No: {c.company_number}</span>
-                                            </button>
-                                        ))}
-                                    </div>
-
-                                    {/* Pagination Controls */}
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingTop: '10px', borderTop: '1px solid #1a1c2e', gap: '8px' }}>
-                                        <button
-                                            onClick={() => fetchSupabaseCompanies(page - 1, false)}
-                                            disabled={page === 1 || loading}
-                                            style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page === 1 ? '#555' : '#58a6ff', cursor: page === 1 ? 'not-allowed' : 'pointer' }}
-                                        >
-                                            ← Previous
-                                        </button>
-                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
-                                        <button
-                                            onClick={() => fetchSupabaseCompanies(page + 1, false)}
-                                            disabled={!hasMorePages || loading}
-                                            style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: !hasMorePages ? '#555' : '#58a6ff', cursor: !hasMorePages ? 'not-allowed' : 'pointer' }}
-                                        >
-                                            Next →
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-
-                            {selectedCompany && (
-                                <div style={{ width: '100%', maxWidth: '600px', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '16px', wordBreak: 'break-word' }}>{selectedCompany.company_name}</h2>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                        <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Company Number: </strong>{selectedCompany.company_number}</p>
-                                        {(selectedCompany.first_name || selectedCompany.last_name) && (
-                                            <p style={{ margin: 0, color: '#ffffff' }}>
-                                                <strong style={{ color: '#a0a4b8' }}>Director: </strong>
-                                                {[selectedCompany.first_name, selectedCompany.last_name].filter(Boolean).join(' ')}
-                                            </p>
-                                        )}
-                                        <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Confirmation Statement Due: </strong>{formatDate(selectedCompany.next_confirmation_statement)}</p>
-                                        {isDueWithinThreeMonths(selectedCompany.next_confirmation_statement) && (
-                                            <p style={{ margin: 0, color: '#e53e3e', fontWeight: 600 }}>⚠️ Due within 3 months</p>
-                                        )}
-                                    </div>
-                                    <button onClick={() => setSelectedCompany(null)} style={{ marginTop: '24px', padding: '10px 20px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: '#58a6ff', cursor: 'pointer' }}>← Back to list</button>
-                                </div>
-                            )}
-                        </>
-                    )}
-
-                    {/* DUE SOON VIEW */}
-                    {view === 'dueSoon' && (
-                        <>
-                            <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', textAlign: 'center', marginBottom: '14px', marginTop: '0' }}>Confirmation statements due</h1>
-                            <p style={{ color: '#a0a4b8', fontSize: isMobile ? '0.95rem' : '1rem', textAlign: 'center', marginTop: 0, marginBottom: '16px', maxWidth: '600px' }}>
-                                Companies with confirmation statements due within the next 3 months
-                                {!loading && !error && supabaseCompanies.length > 0 && ` (page ${page} — ${supabaseCompanies.length} shown)`}.
-                            </p>
-
-                            {!selectedCompany && !loading && !error && supabaseCompanies.length > 0 && (
-                                <div style={{ width: '100%', maxWidth: '600px', display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', marginBottom: '16px' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => enrichDueSoonDirectors(supabaseCompanies)}
-                                        disabled={syncingDirectors}
-                                        style={{ padding: '10px 16px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: syncingDirectors ? 'not-allowed' : 'pointer', opacity: syncingDirectors ? 0.6 : 1 }}
-                                    >
-                                        {syncingDirectors ? 'Fetching directors...' : '↻ Sync Directors'}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleExportCSV(true)}
-                                        disabled={exporting}
-                                        style={{ padding: '10px 18px', fontSize: '0.9rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: exporting ? 'not-allowed' : 'pointer', opacity: exporting ? 0.6 : 1 }}
-                                    >
-                                        {exporting ? 'Exporting...' : '⬇ Export to CSV'}
-                                    </button>
-                                </div>
-                            )}
-
-                            {directorSyncProgress && (
-                                <p style={{ color: syncingDirectors ? '#58a6ff' : '#4ade80', fontSize: '0.88rem', textAlign: 'center', marginTop: 0, marginBottom: '12px' }}>
-                                    {directorSyncProgress}
-                                </p>
-                            )}
-                            {exportMessage && <p style={{ color: '#4ade80', fontSize: '0.9rem', textAlign: 'center', marginTop: 0, marginBottom: '16px' }}>{exportMessage}</p>}
-                            {loading && <p style={{ color: '#58a6ff' }}>Loading...</p>}
-                            {error && <p style={{ color: '#ff6b6b', textAlign: 'center', maxWidth: '600px' }}>{error}</p>}
-
-                            {!selectedCompany && !loading && !error && supabaseCompanies.length === 0 ? (
-                                <p style={{ color: '#a0a4b8', textAlign: 'center' }}>No companies with an email address have confirmation statements due within the next 3 months.</p>
-                            ) : (
-                                !selectedCompany && !loading && !error && (
-                                    <div style={{ width: '100%', maxWidth: '600px', display: 'flex', flexDirection: 'column' }}>
-
-                                        {/* Scrollable List Container */}
-                                        <div style={{
-                                            maxHeight: isMobile ? '55vh' : '60vh',
-                                            overflowY: 'auto',
-                                            display: 'flex',
-                                            flexDirection: 'column',
-                                            gap: '12px',
-                                            paddingRight: isMobile ? '4px' : '10px',
-                                            marginBottom: '20px'
-                                        }}>
-                                            {supabaseCompanies.map((c) => {
-                                                const directorFullName = [c.first_name, c.last_name].filter(Boolean).join(' ');
-                                                return (
-                                                    <button key={c.id ?? c.company_number} onClick={() => setSelectedCompany(c)} style={{ width: '100%', boxSizing: 'border-box', textAlign: 'left', padding: isMobile ? '14px' : '16px 20px', fontSize: '1rem', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
-                                                            <span style={{ fontWeight: 600, wordBreak: 'break-word' }}>{c.company_name}</span>
-                                                            <span style={{ padding: '4px 8px', borderRadius: '12px', backgroundColor: '#e53e3e', color: '#ffffff', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Due {formatDate(c.next_confirmation_statement)}</span>
-                                                        </div>
-                                                        <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Company No: {c.company_number}</span>
-                                                        <span style={{ color: '#58a6ff', fontSize: '0.85rem', wordBreak: 'break-word' }}>{c[COMPANY_EMAIL_COLUMN]}</span>
-                                                        {directorFullName && (
-                                                            <span style={{ color: '#4ade80', fontSize: '0.85rem' }}>Director: {directorFullName}</span>
-                                                        )}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-
-                                        {/* Pagination Controls */}
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingTop: '10px', borderTop: '1px solid #1a1c2e', gap: '8px' }}>
-                                            <button
-                                                onClick={() => fetchSupabaseCompanies(page - 1, true)}
-                                                disabled={page === 1 || loading}
-                                                style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: page === 1 ? '#555' : '#58a6ff', cursor: page === 1 ? 'not-allowed' : 'pointer' }}
-                                            >
-                                                ← Previous
-                                            </button>
-                                            <span style={{ color: '#a0a4b8', fontSize: '0.9rem' }}>Page {page}</span>
-                                            <button
-                                                onClick={() => fetchSupabaseCompanies(page + 1, true)}
-                                                disabled={!hasMorePages || loading}
-                                                style={{ padding: '10px 14px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: !hasMorePages ? '#555' : '#58a6ff', cursor: !hasMorePages ? 'not-allowed' : 'pointer' }}
-                                            >
-                                                Next →
-                                            </button>
-                                        </div>
-                                    </div>
-                                )
-                            )}
-
-                            {selectedCompany && (
-                                <div style={{ width: '100%', maxWidth: '600px', backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '18px' : '24px', boxSizing: 'border-box' }}>
-                                    <h2 style={{ color: '#ffffff', fontSize: isMobile ? '1.2rem' : '1.4rem', marginTop: 0, marginBottom: '16px', wordBreak: 'break-word' }}>{selectedCompany.company_name}</h2>
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                        <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Company Number: </strong>{selectedCompany.company_number}</p>
-                                        <p style={{ margin: 0, color: '#ffffff' }}>
-                                            <strong style={{ color: '#a0a4b8' }}>Director: </strong>
-                                            {[selectedCompany.first_name, selectedCompany.last_name].filter(Boolean).join(' ') || 'Not available'}
-                                        </p>
-                                        <p style={{ margin: 0, color: '#ffffff', wordBreak: 'break-word' }}><strong style={{ color: '#a0a4b8' }}>Email: </strong>{selectedCompany[COMPANY_EMAIL_COLUMN]}</p>
-                                        <p style={{ margin: 0, color: '#ffffff' }}><strong style={{ color: '#a0a4b8' }}>Confirmation Statement Due: </strong>{formatDate(selectedCompany.next_confirmation_statement)}</p>
-                                        <p style={{ margin: 0, color: '#e53e3e', fontWeight: 600 }}>⚠️ Due within 3 months</p>
-                                    </div>
-                                    <button onClick={() => setSelectedCompany(null)} style={{ marginTop: '24px', padding: '10px 20px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: '#58a6ff', cursor: 'pointer' }}>← Back to list</button>
-                                </div>
-                            )}
-                        </>
-                    )}
-
-                    {/* MANAGE CHARGES VIEW */}
-                    {view === 'charges' && (
-                        <div style={{ width: '100%', maxWidth: '700px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                                <div>
-                                    <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', margin: '0 0 6px 0' }}>Manage charges</h1>
-                                    <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
-                                        Add, update, or remove service fees stored in the charges table.
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={fetchCharges}
-                                    disabled={chargesLoading}
-                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: chargesLoading ? 'not-allowed' : 'pointer' }}
-                                >
-                                    ↻ Refresh
-                                </button>
-                            </div>
-
-                            {/* ADD NEW CHARGE FORM */}
-                            <div style={{ backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '16px' : '20px', boxSizing: 'border-box' }}>
-                                <h2 style={{ color: '#ffffff', fontSize: '1.05rem', marginTop: 0, marginBottom: '14px' }}>Add new charge</h2>
-                                <form onSubmit={handleAddCharge} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px' }}>
-                                    <input
-                                        type="text"
-                                        value={newChargeDesc}
-                                        onChange={(e) => setNewChargeDesc(e.target.value)}
-                                        placeholder="Description (e.g. Confirmation statement)"
-                                        required
-                                        style={{ flex: 2, width: '100%', boxSizing: 'border-box', padding: '10px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                    />
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={newChargeFee}
-                                        onChange={(e) => setNewChargeFee(e.target.value)}
-                                        placeholder="Fee (£)"
-                                        required
-                                        style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '10px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                    />
-                                    <button
-                                        type="submit"
-                                        disabled={chargeSaving}
-                                        style={{ padding: '10px 20px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: chargeSaving ? 'not-allowed' : 'pointer', opacity: chargeSaving ? 0.6 : 1, whiteSpace: 'nowrap' }}
-                                    >
-                                        {chargeSaving ? 'Saving...' : '+ Add Charge'}
-                                    </button>
-                                </form>
-                            </div>
-
-                            {chargesError && (
-                                <p style={{ color: '#ff6b6b', fontSize: '0.92rem', margin: 0 }}>{chargesError}</p>
-                            )}
-                            {chargesSuccess && (
-                                <p style={{ color: '#4ade80', fontSize: '0.92rem', margin: 0 }}>{chargesSuccess}</p>
-                            )}
-
-                            {/* EXISTING CHARGES LIST */}
-                            <div style={{ backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '16px' : '20px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                <h2 style={{ color: '#ffffff', fontSize: '1.05rem', margin: 0 }}>Current charges</h2>
-
-                                {chargesLoading ? (
-                                    <p style={{ color: '#58a6ff', margin: '8px 0' }}>Loading charges...</p>
-                                ) : charges.length === 0 ? (
-                                    <p style={{ color: '#a0a4b8', margin: '8px 0' }}>No charges found yet. Add one above.</p>
-                                ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {chargesLoading ? (
+                            <div style={styles.placeholder}>Loading charges...</div>
+                        ) : charges.length === 0 ? (
+                            <div style={styles.placeholder}>No charges configured yet.</div>
+                        ) : (
+                            <div style={styles.tableWrapper}>
+                                <table style={styles.table}>
+                                    <thead>
+                                        <tr>
+                                            <th style={styles.th}>ID</th>
+                                            <th style={styles.th}>Description</th>
+                                            <th style={styles.th}>Fee (£)</th>
+                                            <th style={styles.th}>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
                                         {charges.map((item) => {
                                             const isEditing = editingChargeId === item.id;
                                             return (
-                                                <div
-                                                    key={item.id}
-                                                    style={{
-                                                        padding: '14px 16px',
-                                                        borderRadius: '8px',
-                                                        border: '1px solid #1a1c2e',
-                                                        backgroundColor: '#030511',
-                                                        display: 'flex',
-                                                        flexDirection: isMobile || isEditing ? 'column' : 'row',
-                                                        justifyContent: 'space-between',
-                                                        alignItems: isMobile || isEditing ? 'stretch' : 'center',
-                                                        gap: '12px',
-                                                    }}
-                                                >
-                                                    {isEditing ? (
-                                                        <>
-                                                            <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px', flex: 1 }}>
-                                                                <input
-                                                                    type="text"
-                                                                    value={editChargeDesc}
-                                                                    onChange={(e) => setEditChargeDesc(e.target.value)}
-                                                                    placeholder="Description"
-                                                                    style={{ flex: 2, width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', outline: 'none' }}
-                                                                />
-                                                                <input
-                                                                    type="number"
-                                                                    step="0.01"
-                                                                    min="0"
-                                                                    value={editChargeFee}
-                                                                    onChange={(e) => setEditChargeFee(e.target.value)}
-                                                                    placeholder="Fee (£)"
-                                                                    style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', outline: 'none' }}
-                                                                />
-                                                            </div>
-                                                            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleSaveEditCharge(item.id)}
-                                                                    disabled={chargeSaving}
-                                                                    style={{ padding: '8px 16px', fontSize: '0.88rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: chargeSaving ? 'not-allowed' : 'pointer' }}
-                                                                >
-                                                                    Save
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={handleCancelEditCharge}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.88rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: '#a0a4b8', cursor: 'pointer' }}
-                                                                >
-                                                                    Cancel
-                                                                </button>
-                                                            </div>
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                                                <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600, wordBreak: 'break-word' }}>
-                                                                    {item.description}
-                                                                </span>
-                                                                <span style={{ color: '#4ade80', fontSize: '0.95rem', fontWeight: 700 }}>
-                                                                    {formatCurrency(item.fee)}
-                                                                </span>
-                                                            </div>
-                                                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleStartEditCharge(item)}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: 'pointer' }}
-                                                                >
-                                                                    Edit
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleDeleteCharge(item.id)}
-                                                                    disabled={chargeSaving}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ff6b6b', cursor: chargeSaving ? 'not-allowed' : 'pointer' }}
-                                                                >
-                                                                    Delete
-                                                                </button>
-                                                            </div>
-                                                        </>
-                                                    )}
-                                                </div>
+                                                <tr key={item.id} style={styles.tr}>
+                                                    <td style={styles.td}>{item.id}</td>
+                                                    <td style={styles.td}>
+                                                        {isEditing ? (
+                                                            <input
+                                                                type="text"
+                                                                value={editChargeDesc}
+                                                                onChange={(e) => setEditChargeDesc(e.target.value)}
+                                                                style={styles.inlineInput}
+                                                            />
+                                                        ) : (
+                                                            <strong>{item.description}</strong>
+                                                        )}
+                                                    </td>
+                                                    <td style={styles.td}>
+                                                        {isEditing ? (
+                                                            <input
+                                                                type="number"
+                                                                step="0.01"
+                                                                min="0"
+                                                                value={editChargeFee}
+                                                                onChange={(e) => setEditChargeFee(e.target.value)}
+                                                                style={{ ...styles.inlineInput, width: '110px' }}
+                                                            />
+                                                        ) : (
+                                                            formatCurrency(item.fee)
+                                                        )}
+                                                    </td>
+                                                    <td style={styles.td}>
+                                                        <div style={{ display: 'flex', gap: '8px' }}>
+                                                            {isEditing ? (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleSaveEditCharge(item.id)}
+                                                                        disabled={chargeSaving}
+                                                                        style={styles.saveBtn}
+                                                                    >
+                                                                        Save
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={handleCancelEditCharge}
+                                                                        disabled={chargeSaving}
+                                                                        style={styles.cancelBtn}
+                                                                    >
+                                                                        Cancel
+                                                                    </button>
+                                                                </>
+                                                            ) : (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleStartEditCharge(item)}
+                                                                        style={styles.viewDetailBtn}
+                                                                    >
+                                                                        Edit
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleDeleteCharge(item.id)}
+                                                                        style={styles.deleteBtn}
+                                                                    >
+                                                                        Delete
+                                                                    </button>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                </tr>
                                             );
                                         })}
-                                    </div>
-                                )}
+                                    </tbody>
+                                </table>
                             </div>
+                        )}
+                    </div>
+                )}
+
+                {/* VIEW 5: MANAGE COSTS (`cost` table) */}
+                {view === 'costs' && (
+                    <div>
+                        <div style={styles.listHeader}>
+                            <div>
+                                <h1 style={{ ...styles.title, fontSize: isMobile ? '22px' : '26px', marginBottom: '4px' }}>
+                                    Manage Costs
+                                </h1>
+                                <p style={{ ...styles.subtitle, margin: 0 }}>
+                                    Create, update, or remove operating costs in the <strong>cost</strong> table
+                                </p>
+                            </div>
+                            <button
+                                onClick={fetchCosts}
+                                disabled={costsLoading}
+                                style={styles.refreshButton}
+                            >
+                                {costsLoading ? 'Refreshing...' : 'Refresh'}
+                            </button>
                         </div>
-                    )}
 
-                    {/* MANAGE COSTS VIEW */}
-                    {view === 'costs' && (
-                        <div style={{ width: '100%', maxWidth: '700px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-                                <div>
-                                    <h1 style={{ color: '#ffffff', fontSize: isMobile ? '1.5rem' : '2rem', margin: '0 0 6px 0' }}>Manage costs</h1>
-                                    <p style={{ color: '#a0a4b8', fontSize: '0.95rem', margin: 0 }}>
-                                        Add, update, or remove internal filing costs stored in the cost table.
-                                    </p>
-                                </div>
+                        {costsSuccess && <div style={styles.successBox}>{costsSuccess}</div>}
+                        {costsError && (
+                            <div style={styles.errorBox}>
+                                <strong>Error:</strong> {costsError}
+                            </div>
+                        )}
+
+                        <div style={{ ...styles.card, padding: isMobile ? '16px' : '20px', marginBottom: '20px' }}>
+                            <h3 style={{ margin: '0 0 12px', fontSize: '16px', color: '#111827' }}>Add New Cost</h3>
+                            <form
+                                onSubmit={handleAddCost}
+                                style={{
+                                    display: 'flex',
+                                    gap: '10px',
+                                    flexDirection: isMobile ? 'column' : 'row',
+                                }}
+                            >
+                                <input
+                                    type="text"
+                                    value={newCostDesc}
+                                    onChange={(e) => setNewCostDesc(e.target.value)}
+                                    placeholder="Description (e.g. Companies House Filing Fee)"
+                                    style={{ ...styles.input, flex: 2 }}
+                                    disabled={costSaving}
+                                />
+                                <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    value={newCostCharge}
+                                    onChange={(e) => setNewCostCharge(e.target.value)}
+                                    placeholder="Cost (£)"
+                                    style={{ ...styles.input, flex: 1 }}
+                                    disabled={costSaving}
+                                />
                                 <button
-                                    type="button"
-                                    onClick={fetchCosts}
-                                    disabled={costsLoading}
-                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: costsLoading ? 'not-allowed' : 'pointer' }}
+                                    type="submit"
+                                    disabled={costSaving}
+                                    style={{
+                                        ...styles.button,
+                                        width: isMobile ? '100%' : 'auto',
+                                        opacity: costSaving ? 0.6 : 1,
+                                        cursor: costSaving ? 'not-allowed' : 'pointer',
+                                    }}
                                 >
-                                    ↻ Refresh
+                                    {costSaving ? 'Adding...' : 'Add Cost'}
                                 </button>
-                            </div>
+                            </form>
+                        </div>
 
-                            {/* ADD NEW COST FORM */}
-                            <div style={{ backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '16px' : '20px', boxSizing: 'border-box' }}>
-                                <h2 style={{ color: '#ffffff', fontSize: '1.05rem', marginTop: 0, marginBottom: '14px' }}>Add new cost</h2>
-                                <form onSubmit={handleAddCost} style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px' }}>
-                                    <input
-                                        type="text"
-                                        value={newCostDesc}
-                                        onChange={(e) => setNewCostDesc(e.target.value)}
-                                        placeholder="Description (e.g. Confirmation statement)"
-                                        required
-                                        style={{ flex: 2, width: '100%', boxSizing: 'border-box', padding: '10px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                    />
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={newCostCharge}
-                                        onChange={(e) => setNewCostCharge(e.target.value)}
-                                        placeholder="Cost (£)"
-                                        required
-                                        style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '10px 14px', fontSize: '16px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#030511', color: '#ffffff', outline: 'none' }}
-                                    />
-                                    <button
-                                        type="submit"
-                                        disabled={costSaving}
-                                        style={{ padding: '10px 20px', fontSize: '0.95rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#58a6ff', color: '#030511', cursor: costSaving ? 'not-allowed' : 'pointer', opacity: costSaving ? 0.6 : 1, whiteSpace: 'nowrap' }}
-                                    >
-                                        {costSaving ? 'Saving...' : '+ Add Cost'}
-                                    </button>
-                                </form>
-                            </div>
-
-                            {costsError && (
-                                <p style={{ color: '#ff6b6b', fontSize: '0.92rem', margin: 0 }}>{costsError}</p>
-                            )}
-                            {costsSuccess && (
-                                <p style={{ color: '#4ade80', fontSize: '0.92rem', margin: 0 }}>{costsSuccess}</p>
-                            )}
-
-                            {/* EXISTING COSTS LIST */}
-                            <div style={{ backgroundColor: '#0d1020', border: '1px solid #1a1c2e', borderRadius: '12px', padding: isMobile ? '16px' : '20px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                                <h2 style={{ color: '#ffffff', fontSize: '1.05rem', margin: 0 }}>Current costs</h2>
-
-                                {costsLoading ? (
-                                    <p style={{ color: '#58a6ff', margin: '8px 0' }}>Loading costs...</p>
-                                ) : costs.length === 0 ? (
-                                    <p style={{ color: '#a0a4b8', margin: '8px 0' }}>No costs found yet. Add one above.</p>
-                                ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {costsLoading ? (
+                            <div style={styles.placeholder}>Loading costs...</div>
+                        ) : costs.length === 0 ? (
+                            <div style={styles.placeholder}>No costs configured yet.</div>
+                        ) : (
+                            <div style={styles.tableWrapper}>
+                                <table style={styles.table}>
+                                    <thead>
+                                        <tr>
+                                            <th style={styles.th}>ID</th>
+                                            <th style={styles.th}>Description</th>
+                                            <th style={styles.th}>Cost (£)</th>
+                                            <th style={styles.th}>Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
                                         {costs.map((item) => {
                                             const isEditing = editingCostId === item.id;
                                             return (
-                                                <div
-                                                    key={item.id}
-                                                    style={{
-                                                        padding: '14px 16px',
-                                                        borderRadius: '8px',
-                                                        border: '1px solid #1a1c2e',
-                                                        backgroundColor: '#030511',
-                                                        display: 'flex',
-                                                        flexDirection: isMobile || isEditing ? 'column' : 'row',
-                                                        justifyContent: 'space-between',
-                                                        alignItems: isMobile || isEditing ? 'stretch' : 'center',
-                                                        gap: '12px',
-                                                    }}
-                                                >
-                                                    {isEditing ? (
-                                                        <>
-                                                            <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '10px', flex: 1 }}>
-                                                                <input
-                                                                    type="text"
-                                                                    value={editCostDesc}
-                                                                    onChange={(e) => setEditCostDesc(e.target.value)}
-                                                                    placeholder="Description"
-                                                                    style={{ flex: 2, width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', outline: 'none' }}
-                                                                />
-                                                                <input
-                                                                    type="number"
-                                                                    step="0.01"
-                                                                    min="0"
-                                                                    value={editCostCharge}
-                                                                    onChange={(e) => setEditCostCharge(e.target.value)}
-                                                                    placeholder="Cost (£)"
-                                                                    style={{ flex: 1, width: '100%', boxSizing: 'border-box', padding: '10px 12px', fontSize: '15px', borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ffffff', outline: 'none' }}
-                                                                />
-                                                            </div>
-                                                            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleSaveEditCost(item.id)}
-                                                                    disabled={costSaving}
-                                                                    style={{ padding: '8px 16px', fontSize: '0.88rem', fontWeight: 600, borderRadius: '8px', border: 'none', backgroundColor: '#4ade80', color: '#030511', cursor: costSaving ? 'not-allowed' : 'pointer' }}
-                                                                >
-                                                                    Save
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={handleCancelEditCost}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.88rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: 'transparent', color: '#a0a4b8', cursor: 'pointer' }}
-                                                                >
-                                                                    Cancel
-                                                                </button>
-                                                            </div>
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                                                <span style={{ color: '#ffffff', fontSize: '1rem', fontWeight: 600, wordBreak: 'break-word' }}>
-                                                                    {item.description}
-                                                                </span>
-                                                                <span style={{ color: '#ff6b6b', fontSize: '0.95rem', fontWeight: 700 }}>
-                                                                    {formatCurrency(item.charge)}
-                                                                </span>
-                                                            </div>
-                                                            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleStartEditCost(item)}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#58a6ff', cursor: 'pointer' }}
-                                                                >
-                                                                    Edit
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleDeleteCost(item.id)}
-                                                                    disabled={costSaving}
-                                                                    style={{ padding: '8px 14px', fontSize: '0.85rem', fontWeight: 600, borderRadius: '8px', border: '1px solid #1a1c2e', backgroundColor: '#0d1020', color: '#ff6b6b', cursor: costSaving ? 'not-allowed' : 'pointer' }}
-                                                                >
-                                                                    Delete
-                                                                </button>
-                                                            </div>
-                                                        </>
-                                                    )}
-                                                </div>
+                                                <tr key={item.id} style={styles.tr}>
+                                                    <td style={styles.td}>{item.id}</td>
+                                                    <td style={styles.td}>
+                                                        {isEditing ? (
+                                                            <input
+                                                                type="text"
+                                                                value={editCostDesc}
+                                                                onChange={(e) => setEditCostDesc(e.target.value)}
+                                                                style={styles.inlineInput}
+                                                            />
+                                                        ) : (
+                                                            <strong>{item.description}</strong>
+                                                        )}
+                                                    </td>
+                                                    <td style={styles.td}>
+                                                        {isEditing ? (
+                                                            <input
+                                                                type="number"
+                                                                step="0.01"
+                                                                min="0"
+                                                                value={editCostCharge}
+                                                                onChange={(e) => setEditCostCharge(e.target.value)}
+                                                                style={{ ...styles.inlineInput, width: '110px' }}
+                                                            />
+                                                        ) : (
+                                                            formatCurrency(item.charge)
+                                                        )}
+                                                    </td>
+                                                    <td style={styles.td}>
+                                                        <div style={{ display: 'flex', gap: '8px' }}>
+                                                            {isEditing ? (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleSaveEditCost(item.id)}
+                                                                        disabled={costSaving}
+                                                                        style={styles.saveBtn}
+                                                                    >
+                                                                        Save
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={handleCancelEditCost}
+                                                                        disabled={costSaving}
+                                                                        style={styles.cancelBtn}
+                                                                    >
+                                                                        Cancel
+                                                                    </button>
+                                                                </>
+                                                            ) : (
+                                                                <>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleStartEditCost(item)}
+                                                                        style={styles.viewDetailBtn}
+                                                                    >
+                                                                        Edit
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleDeleteCost(item.id)}
+                                                                        style={styles.deleteBtn}
+                                                                    >
+                                                                        Delete
+                                                                    </button>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                </tr>
                                             );
                                         })}
-                                    </div>
-                                )}
+                                    </tbody>
+                                </table>
                             </div>
-                        </div>
-                    )}
-                </div>
-            </div>
-
-            {/* FOOTER */}
-            <footer style={{ borderTop: '1px solid #1a1c2e', padding: '20px 16px', textAlign: 'center', backgroundColor: '#030511', color: '#a0a4b8', fontSize: '0.85rem' }}>
-                <p style={{ margin: '0 0 8px 0' }}>NOIRSOFT LTD &bull; Registration number 15337702</p>
-                <p style={{ margin: 0 }}>Email: <a href="mailto:Sales@NoirSoft.net" style={{ color: '#58a6ff', textDecoration: 'none' }}>Sales@NoirSoft.net</a></p>
-            </footer>
+                        )}
+                    </div>
+                )}
+            </main>
         </div>
     );
 }
+
+const styles = {
+    pageWrapper: {
+        minHeight: '100vh',
+        backgroundColor: '#f8fafc',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        color: '#111827',
+    },
+    loginWrapper: {
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#f1f5f9',
+        padding: '16px',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    },
+    loginCard: {
+        width: '100%',
+        maxWidth: '400px',
+        backgroundColor: '#ffffff',
+        borderRadius: '12px',
+        padding: '32px',
+        boxShadow: '0 4px 16px rgba(0, 0, 0, 0.08)',
+        border: '1px solid #e2e8f0',
+        textAlign: 'center',
+    },
+    loginLogo: {
+        height: '64px',
+        width: 'auto',
+        marginBottom: '16px',
+        borderRadius: '8px',
+    },
+    loginTitle: {
+        margin: '0 0 6px',
+        fontSize: '22px',
+        fontWeight: '700',
+        color: '#0f172a',
+    },
+    loginSubtitle: {
+        margin: '0 0 24px',
+        fontSize: '14px',
+        color: '#64748b',
+    },
+    loginForm: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '16px',
+        textAlign: 'left',
+    },
+    inputGroup: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '6px',
+    },
+    label: {
+        fontSize: '13px',
+        fontWeight: '600',
+        color: '#334155',
+    },
+    loginInput: {
+        padding: '11px 14px',
+        fontSize: '15px',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+        outline: 'none',
+    },
+    loginError: {
+        padding: '10px 12px',
+        backgroundColor: '#fef2f2',
+        border: '1px solid #fecaca',
+        color: '#b91c1c',
+        borderRadius: '8px',
+        fontSize: '13px',
+    },
+    loginButton: {
+        marginTop: '4px',
+        padding: '12px',
+        fontSize: '15px',
+        fontWeight: '600',
+        backgroundColor: '#2563eb',
+        color: '#ffffff',
+        border: 'none',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    navbar: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        backgroundColor: '#ffffff',
+        borderBottom: '1px solid #e2e8f0',
+        position: 'sticky',
+        top: 0,
+        zIndex: 30,
+    },
+    navLeft: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '12px',
+    },
+    navLogo: {
+        width: 'auto',
+        cursor: 'pointer',
+        borderRadius: '6px',
+    },
+    navBrand: {
+        fontWeight: '700',
+        color: '#0f172a',
+    },
+    navLinks: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+    },
+    navButton: {
+        padding: '8px 14px',
+        fontSize: '14px',
+        fontWeight: '500',
+        backgroundColor: 'transparent',
+        color: '#475569',
+        border: '1px solid transparent',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    navButtonActive: {
+        backgroundColor: '#eff6ff',
+        color: '#1d4ed8',
+        borderColor: '#bfdbfe',
+        fontWeight: '600',
+    },
+    logoutButton: {
+        marginLeft: '8px',
+        padding: '8px 14px',
+        fontSize: '14px',
+        fontWeight: '500',
+        backgroundColor: '#fee2e2',
+        color: '#991b1b',
+        border: '1px solid #fecaca',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    hamburgerButton: {
+        padding: '8px 12px',
+        fontSize: '20px',
+        backgroundColor: '#f1f5f9',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    mobileDrawer: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+        padding: '12px 16px',
+        backgroundColor: '#ffffff',
+        borderBottom: '1px solid #e2e8f0',
+    },
+    mobileNavButton: {
+        padding: '10px 14px',
+        fontSize: '15px',
+        textAlign: 'left',
+        backgroundColor: 'transparent',
+        color: '#334155',
+        border: '1px solid transparent',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    mobileLogoutButton: {
+        padding: '10px 14px',
+        fontSize: '15px',
+        textAlign: 'left',
+        backgroundColor: '#fee2e2',
+        color: '#991b1b',
+        border: '1px solid #fecaca',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    container: {
+        maxWidth: '1060px',
+        margin: '0 auto',
+    },
+    statsBar: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gap: '14px',
+        marginBottom: '28px',
+    },
+    statCard: {
+        backgroundColor: '#ffffff',
+        border: '1px solid #e2e8f0',
+        borderRadius: '10px',
+        padding: '16px 18px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '6px',
+        boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
+    },
+    statLabel: {
+        fontSize: '12px',
+        fontWeight: '600',
+        textTransform: 'uppercase',
+        letterSpacing: '0.04em',
+        color: '#64748b',
+    },
+    statValue: {
+        fontSize: '22px',
+        fontWeight: '700',
+        color: '#0f172a',
+    },
+    header: {
+        marginBottom: '20px',
+    },
+    title: {
+        fontWeight: '700',
+        margin: '0 0 8px',
+        color: '#0f172a',
+    },
+    subtitle: {
+        fontSize: '15px',
+        color: '#64748b',
+        margin: 0,
+    },
+    form: {
+        display: 'flex',
+        gap: '10px',
+        marginBottom: '20px',
+    },
+    input: {
+        flex: 1,
+        padding: '12px 16px',
+        fontSize: '15px',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+        outline: 'none',
+        backgroundColor: '#ffffff',
+    },
+    inlineInput: {
+        padding: '6px 10px',
+        fontSize: '14px',
+        border: '1px solid #cbd5e1',
+        borderRadius: '6px',
+        width: '100%',
+    },
+    button: {
+        padding: '12px 24px',
+        fontSize: '15px',
+        fontWeight: '600',
+        backgroundColor: '#2563eb',
+        color: '#ffffff',
+        border: 'none',
+        borderRadius: '8px',
+    },
+    errorBox: {
+        padding: '14px 16px',
+        backgroundColor: '#fef2f2',
+        border: '1px solid #fecaca',
+        color: '#991b1b',
+        borderRadius: '8px',
+        marginBottom: '20px',
+        fontSize: '14px',
+    },
+    infoBox: {
+        padding: '12px 16px',
+        backgroundColor: '#eff6ff',
+        border: '1px solid #bfdbfe',
+        color: '#1e40af',
+        borderRadius: '8px',
+        marginBottom: '16px',
+        fontSize: '14px',
+    },
+    successBox: {
+        padding: '12px 16px',
+        backgroundColor: '#ecfdf5',
+        border: '1px solid #a7f3d0',
+        color: '#065f46',
+        borderRadius: '8px',
+        marginBottom: '16px',
+        fontSize: '14px',
+    },
+    card: {
+        backgroundColor: '#ffffff',
+        border: '1px solid #e2e8f0',
+        borderRadius: '12px',
+        boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
+    },
+    cardHeader: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        gap: '12px',
+        marginBottom: '6px',
+    },
+    companyName: {
+        margin: 0,
+        fontWeight: '700',
+        color: '#0f172a',
+    },
+    badge: {
+        padding: '4px 10px',
+        borderRadius: '9999px',
+        fontSize: '12px',
+        fontWeight: '700',
+        whiteSpace: 'nowrap',
+    },
+    companyMeta: {
+        margin: '0 0 20px',
+        fontSize: '14px',
+        color: '#475569',
+    },
+    highlightBox: {
+        padding: '18px 20px',
+        borderRadius: '10px',
+        border: '1px solid',
+        marginBottom: '20px',
+    },
+    highlightLabel: {
+        fontSize: '12px',
+        fontWeight: '700',
+        letterSpacing: '0.05em',
+        color: '#475569',
+        marginBottom: '6px',
+    },
+    highlightDate: {
+        fontWeight: '800',
+        marginBottom: '10px',
+    },
+    subDetails: {
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '16px',
+        fontSize: '13px',
+        color: '#334155',
+    },
+    neutralBox: {
+        padding: '14px 16px',
+        backgroundColor: '#f1f5f9',
+        borderRadius: '8px',
+        color: '#475569',
+        fontSize: '14px',
+        marginBottom: '20px',
+    },
+    detailsSection: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        borderTop: '1px solid #e2e8f0',
+        paddingTop: '16px',
+        fontSize: '14px',
+    },
+    detailRow: {
+        display: 'flex',
+        gap: '8px',
+        flexWrap: 'wrap',
+    },
+    detailLabel: {
+        fontWeight: '600',
+        color: '#475569',
+        minWidth: '170px',
+    },
+    placeholder: {
+        padding: '40px 20px',
+        textAlign: 'center',
+        backgroundColor: '#ffffff',
+        border: '1px dashed #cbd5e1',
+        borderRadius: '10px',
+        color: '#64748b',
+        fontSize: '15px',
+    },
+    listHeader: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        flexWrap: 'wrap',
+        gap: '14px',
+        marginBottom: '20px',
+    },
+    refreshButton: {
+        padding: '9px 16px',
+        fontSize: '14px',
+        fontWeight: '600',
+        backgroundColor: '#ffffff',
+        color: '#334155',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    exportButton: {
+        padding: '9px 16px',
+        fontSize: '14px',
+        fontWeight: '600',
+        backgroundColor: '#059669',
+        color: '#ffffff',
+        border: 'none',
+        borderRadius: '8px',
+    },
+    backButton: {
+        padding: '8px 14px',
+        fontSize: '14px',
+        fontWeight: '600',
+        backgroundColor: '#f1f5f9',
+        color: '#334155',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+        cursor: 'pointer',
+    },
+    tableWrapper: {
+        overflowX: 'auto',
+        backgroundColor: '#ffffff',
+        border: '1px solid #e2e8f0',
+        borderRadius: '10px',
+        boxShadow: '0 1px 4px rgba(0, 0, 0, 0.04)',
+    },
+    table: {
+        width: '100%',
+        borderCollapse: 'collapse',
+        fontSize: '14px',
+        textAlign: 'left',
+    },
+    th: {
+        padding: '12px 14px',
+        backgroundColor: '#f8fafc',
+        borderBottom: '1px solid #e2e8f0',
+        fontWeight: '600',
+        color: '#475569',
+        whiteSpace: 'nowrap',
+    },
+    tr: {
+        borderBottom: '1px solid #f1f5f9',
+    },
+    td: {
+        padding: '12px 14px',
+        color: '#1e293b',
+        verticalAlign: 'middle',
+    },
+    viewDetailBtn: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        backgroundColor: '#eff6ff',
+        color: '#1d4ed8',
+        border: '1px solid #bfdbfe',
+        borderRadius: '6px',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+    },
+    saveBtn: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        backgroundColor: '#059669',
+        color: '#ffffff',
+        border: 'none',
+        borderRadius: '6px',
+        cursor: 'pointer',
+    },
+    cancelBtn: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        backgroundColor: '#f1f5f9',
+        color: '#475569',
+        border: '1px solid #cbd5e1',
+        borderRadius: '6px',
+        cursor: 'pointer',
+    },
+    deleteBtn: {
+        padding: '6px 12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        backgroundColor: '#fef2f2',
+        color: '#dc2626',
+        border: '1px solid #fecaca',
+        borderRadius: '6px',
+        cursor: 'pointer',
+    },
+    pagination: {
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: '16px',
+        marginTop: '20px',
+    },
+    pageButton: {
+        padding: '8px 16px',
+        fontSize: '14px',
+        fontWeight: '600',
+        backgroundColor: '#ffffff',
+        color: '#334155',
+        border: '1px solid #cbd5e1',
+        borderRadius: '8px',
+    },
+    pageInfo: {
+        fontSize: '14px',
+        fontWeight: '600',
+        color: '#475569',
+    },
+};
