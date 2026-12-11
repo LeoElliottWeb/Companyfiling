@@ -1,4 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
+import {
+    isValidCompanyNumber,
+    normaliseCompanyNumber,
+} from '../src/lib/companyNumber.js';
 
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 const supabaseKey =
@@ -22,18 +26,11 @@ export default async function handler(req, res) {
             return res.status(400).json({ error: 'Company number/name and email are required.' });
         }
 
-        let companyNumber = cleanInput.toUpperCase();
+        let companyNumber = normaliseCompanyNumber(cleanInput);
 
         // If the user typed a company name instead of an 8-character company number,
         // look up the company number via Companies House Search API (if key is set).
-        const isLikelyCompanyNumber = /^[A-Z0-9]{6,8}$/.test(companyNumber) && /\d/.test(companyNumber);
-
-        if (isLikelyCompanyNumber) {
-            // Pad pure numeric UK company numbers to 8 digits (e.g. 1234567 -> 01234567)
-            if (/^\d+$/.test(companyNumber)) {
-                companyNumber = companyNumber.padStart(8, '0');
-            }
-        } else if (chApiKey) {
+        if (!isValidCompanyNumber(companyNumber) && chApiKey) {
             const authHeader = 'Basic ' + Buffer.from(`${chApiKey}:`).toString('base64');
             const searchUrl = `https://api.company-information.service.gov.uk/search/companies?q=${encodeURIComponent(cleanInput)}&items_per_page=1`;
             const chRes = await fetch(searchUrl, {

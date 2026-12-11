@@ -1,3 +1,8 @@
+import {
+    isValidCompanyNumber,
+    normaliseCompanyNumber,
+} from '../src/lib/companyNumber.js';
+
 export default async function handler(req, res) {
     if (req.method !== 'POST') {
         res.setHeader('Allow', 'POST');
@@ -29,10 +34,10 @@ export default async function handler(req, res) {
         if (chApiKey) {
             try {
                 const authHeader = 'Basic ' + Buffer.from(`${chApiKey}:`).toString('base64');
-                const cleaned = companyId.trim().toUpperCase();
-                const isNumber = /^[A-Z0-9]{8}$/.test(cleaned) && /\d/.test(cleaned);
 
-                let companyNumber = isNumber ? cleaned : '';
+                let companyNumber = isValidCompanyNumber(companyId)
+                    ? normaliseCompanyNumber(companyId)
+                    : '';
 
                 if (!companyNumber) {
                     const searchResp = await fetch(
@@ -74,7 +79,7 @@ export default async function handler(req, res) {
 
         const startFilingUrl = `https://companyfiling.online/?company=${encodeURIComponent(
             resolvedCompanyNumber || resolvedCompanyName
-        )}&plan=${encodeURIComponent(plan || 'Annual Filing & Reminders (£59/year)')}`;
+        )}&plan=${encodeURIComponent(plan || 'Annual Filing & Reminders (ï¿½59/year)')}`;
 
         const dueDateRow = nextCs01Due
             ? `<tr><td style="padding:8px 0;color:#9ca3af;">Next CS01 Due Date:</td><td style="padding:8px 0;color:#10b981;font-weight:700;">${nextCs01Due}</td></tr>`
@@ -88,7 +93,7 @@ export default async function handler(req, res) {
       <div style="font-family:Inter,Arial,sans-serif;background:#121212;color:#f4f4f5;padding:32px 20px;">
         <div style="max-width:560px;margin:0 auto;background:#1a1a1a;border:1px solid #27272a;border-radius:16px;padding:28px;">
           <h2 style="margin:0 0 12px;color:#ffffff;font-size:22px;">
-            companyfiling<span style="color:#10b981;">.online</span> — Company Check Ready
+            companyfiling<span style="color:#10b981;">.online</span> ï¿½ Company Check Ready
           </h2>
           <p style="margin:0 0 20px;color:#d4d4d8;font-size:15px;line-height:1.6;">
             Hi ${directorName}, we have received your Confirmation Statement (CS01) check request. Here are your company details:
@@ -97,13 +102,13 @@ export default async function handler(req, res) {
             <tr><td style="padding:8px 0;color:#9ca3af;">Company Name:</td><td style="padding:8px 0;color:#ffffff;font-weight:600;">${resolvedCompanyName}</td></tr>
             ${companyNumberRow}
             ${dueDateRow}
-            <tr><td style="padding:8px 0;color:#9ca3af;">Selected Plan:</td><td style="padding:8px 0;color:#ffffff;font-weight:600;">${plan || 'Annual Filing & Reminders (£59/year)'}</td></tr>
+            <tr><td style="padding:8px 0;color:#9ca3af;">Selected Plan:</td><td style="padding:8px 0;color:#ffffff;font-weight:600;">${plan || 'Annual Filing & Reminders (ï¿½59/year)'}</td></tr>
           </table>
           <a href="${startFilingUrl}" style="display:inline-block;background:#10b981;color:#09090b;font-weight:700;text-decoration:none;padding:12px 22px;border-radius:10px;font-size:14px;">
             Continue to Verification &amp; CS01 Filing &rarr;
           </a>
           <p style="margin:24px 0 0;color:#71717a;font-size:12px;">
-            Includes the £50 Companies House statutory digital fee and guided director verification.
+            Includes the ï¿½50 Companies House statutory digital fee and guided director verification.
           </p>
         </div>
       </div>

@@ -1,5 +1,6 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
+import { normaliseCompanyNumber } from './lib/companyNumber.js';
 
 // Use the key directly or fallback to env variable if you set one up later
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
@@ -34,14 +35,9 @@ async function hashPassword(password) {
 function getUrlParams() {
     if (typeof window === 'undefined') return { companyNumber: '', email: '', paymentStatus: '' };
     const params = new URLSearchParams(window.location.search);
-    const companyNumber = (
-        params.get('company_number') ||
-        params.get('companyNumber') ||
-        params.get('company') ||
-        ''
-    )
-        .trim()
-        .toUpperCase();
+    const companyNumber = normaliseCompanyNumber(
+        params.get('company_number') || params.get('companyNumber') || params.get('company')
+    );
     const email = (params.get('email') || '').trim().toLowerCase();
     const paymentStatus = (params.get('payment') || '').trim().toLowerCase();
     return { companyNumber, email, paymentStatus };
@@ -373,7 +369,7 @@ export default function ClientApp() {
 
     const loadClientData = async (companyNumber) => {
         if (!companyNumber) return;
-        const cleanNum = companyNumber.trim().toUpperCase();
+        const cleanNum = normaliseCompanyNumber(companyNumber);
         setLoading(true);
         setError(null);
 
