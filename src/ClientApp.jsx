@@ -1,35 +1,27 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
 import { normaliseCompanyNumber } from './lib/companyNumber.js';
+import {
+    getAccessToken,
+    supabase,
+    supabaseFunctionHeaders,
+    supabaseUrl,
+} from './lib/supabaseClient.js';
+import SignIn from './client/SignIn.jsx';
 
-// Use the key directly or fallback to env variable if you set one up later
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
-const SUPABASE_URL = 'https://xptlootjhzsunvsqqkro.supabase.co';
+// Public register data comes through our own proxy, which holds the Companies House
+// key on the server. Nothing in this file may contain a secret.
+const CH_API_BASE = '/api/ch';
 
-// Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
-const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
-const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d8602205fd58';
+// The portal's data endpoint. Every action except `price` needs an access token.
+const PORTAL_API = '/api/portal';
 
-// Edge function endpoints
-const EMAIL_NOTIFY_URL =
-    import.meta.env.VITE_EMAIL_NOTIFY_URL || `${SUPABASE_URL}/functions/v1/send-password-notification`;
-const VERIFF_SESSION_URL =
-    import.meta.env.VITE_VERIFF_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-veriff-session`;
-const STRIPE_CHECKOUT_URL =
-    import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
-const FILE_CS01_URL =
-    import.meta.env.VITE_FILE_CS01_URL || `${SUPABASE_URL}/functions/v1/file-confirmation-statement`;
-
-const CLIENT_STORAGE_KEY = 'noirsoft_client_session';
-
-// Hash password using Web Crypto API (SHA-256)
-async function hashPassword(password) {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(password);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+// Edge Functions that still run inside Supabase. Phase 2 moves the filing call behind
+// /api/portal?action=file; until then their contracts must not change.
+const edgeFunction = (name) => `${supabaseUrl}/functions/v1/${name}`;
+const VERIFF_SESSION_URL = import.meta.env.VITE_VERIFF_SESSION_URL || edgeFunction('create-veriff-session');
+const STRIPE_CHECKOUT_URL = import.meta.env.VITE_STRIPE_CHECKOUT_URL || edgeFunction('create-stripe-checkout');
+const FILE_CS01_URL = import.meta.env.VITE_FILE_CS01_URL || edgeFunction('file-confirmation-statement');
 
 // Read company_number, email, and payment return status from URL query parameters
 function getUrlParams() {
@@ -41,15 +33,6 @@ function getUrlParams() {
     const email = (params.get('email') || '').trim().toLowerCase();
     const paymentStatus = (params.get('payment') || '').trim().toLowerCase();
     return { companyNumber, email, paymentStatus };
-}
-
-// Normalize Veriff DB status into UI status
-function mapDbVeriffStatus(dbStatus) {
-    const s = String(dbStatus || '').toLowerCase();
-    if (s === 'approved' || s === 'verified') return 'verified';
-    if (s === 'submitted' || s === 'finished' || s === 'review') return 'submitted';
-    if (s === 'declined' || s === 'resubmission_requested' || s === 'expired' || s === 'abandoned') return 'declined';
-    return 'idle';
 }
 
 // Reusable Brand Logo matching companyfiling.online
@@ -102,40 +85,16 @@ export default function ClientApp() {
         return () => mediaQuery.removeEventListener('change', handleResize);
     }, []);
 
-    // URL parameters (locked on login screen)
+    // URL parameters (locked on the sign-in screen)
     const [urlParams] = useState(() => getUrlParams());
 
-    // Client session state (persisted in localStorage)
-    const [clientSession, setClientSession] = useState(() => {
-        try {
-            const saved = localStorage.getItem(CLIENT_STORAGE_KEY);
-            if (!saved) return null;
-            const parsed = JSON.parse(saved);
-            const { companyNumber, email } = getUrlParams();
-            if (
-                companyNumber &&
-                email &&
-                (parsed.company_number?.toUpperCase() !== companyNumber ||
-                    parsed.email?.toLowerCase() !== email)
-            ) {
-                return null;
-            }
-            return parsed;
-        } catch {
-            return null;
-        }
-    });
+    // Sign-in state. There is no password: a one-time code sent to the email on the
+    // account is the only way in, and the access token it returns is the only thing
+    // the API trusts.
+    const [session, setSession] = useState(null);
+    const [sessionChecked, setSessionChecked] = useState(false);
 
-    // Auth mode: 'checking' | 'firstVisit' | 'login' | 'resetFromLogin' | 'missingParams'
-    const [authMode, setAuthMode] = useState('checking');
-    const [existingUser, setExistingUser] = useState(null);
-    const [passwordInput, setPasswordInput] = useState('');
-    const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
-    const [authLoading, setAuthLoading] = useState(false);
-    const [authError, setAuthError] = useState(null);
-    const [authSuccess, setAuthSuccess] = useState(null);
-
-    // Navigation view: 'company' | 'directors' | 'preparation' | 'history' | 'password'
+    // Navigation view: 'company' | 'directors' | 'preparation' | 'history' | 'account'
     const [view, setView] = useState('company');
 
     // Portal data state
@@ -146,6 +105,28 @@ export default function ClientApp() {
     const [serviceFee, setServiceFee] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
+
+    // Public register data for the card shown before sign-in. Public data only.
+    const [publicCompany, setPublicCompany] = useState(null);
+    const [publicCompanyError, setPublicCompanyError] = useState(null);
+    const [eligibility, setEligibility] = useState(null);
+
+    // Derived session shape, kept in one place: who is signed in, and which company
+    // they are opening. `companyNumber` comes from the URL, never from the user row.
+    const companyNumber = urlParams.companyNumber;
+    const clientSession = session
+        ? {
+              company_number: companyNumber,
+              email: String(session.user?.email || '').toLowerCase(),
+          }
+        : null;
+    const authMode = !companyNumber
+        ? 'missingParams'
+        : !sessionChecked
+          ? 'checking'
+          : clientSession
+            ? 'signedIn'
+            : 'signIn';
 
     // Veriff director identity verification state (InContext SDK + DB synced)
     const [veriffStatus, setVeriffStatus] = useState({});
@@ -179,24 +160,15 @@ export default function ClientApp() {
     const [paymentCompleted, setPaymentCompleted] = useState(() => getUrlParams().paymentStatus === 'success');
     const transactionRecordedRef = useRef(false);
 
-    // In-portal email update state
-    const [isEditingEmail, setIsEditingEmail] = useState(false);
-    const [emailInput, setEmailInput] = useState('');
-    const [emailSaving, setEmailSaving] = useState(false);
+    // Account view state: the account email changes through Supabase, which emails a
+    // confirmation link to both addresses, so an address can never be taken silently.
+    const [emailDraft, setEmailDraft] = useState('');
+    const [emailBusy, setEmailBusy] = useState(false);
     const [emailMessage, setEmailMessage] = useState(null);
 
-    // In-portal change password state
-    const [currentPwd, setCurrentPwd] = useState('');
-    const [newPwd, setNewPwd] = useState('');
-    const [confirmNewPwd, setConfirmNewPwd] = useState('');
-    const [pwdSaving, setPwdSaving] = useState(false);
-    const [pwdMessage, setPwdMessage] = useState(null);
-
-    const supabaseHeaders = {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        'Content-Type': 'application/json',
-    };
+    // Only the Edge Functions still called from the browser take the publishable key
+    // here; every other request carries the caller's access token instead.
+    const supabaseHeaders = supabaseFunctionHeaders();
 
     // Derived display values
     const displayCompanyName = chProfile?.company_name || companyRecord?.company_name || 'Your Company';
@@ -262,11 +234,11 @@ export default function ClientApp() {
             try {
                 const [chargeRes, costRes] = await Promise.all([
                     fetch(
-                        `${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
+                        `${supabaseUrl}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
                         { method: 'GET', headers: supabaseHeaders }
                     ),
                     fetch(
-                        `${SUPABASE_URL}/rest/v1/cost?description=ilike.*confirmation*statement*&select=charge&limit=1`,
+                        `${supabaseUrl}/rest/v1/cost?description=ilike.*confirmation*statement*&select=charge&limit=1`,
                         { method: 'GET', headers: supabaseHeaders }
                     ),
                 ]);
@@ -287,12 +259,12 @@ export default function ClientApp() {
                     }
                 }
 
-                const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/transactions`, {
+                const insertRes = await fetch(`${supabaseUrl}/rest/v1/transactions`, {
                     method: 'POST',
                     headers: { ...supabaseHeaders, Prefer: 'return=representation' },
                     body: JSON.stringify({
                         trndate: new Date().toISOString(),
-                        company_number: clientSession.company_number.trim().toUpperCase(),
+                        company_number: normaliseCompanyNumber(clientSession.company_number),
                         total_charged: totalCharged,
                         cost: costValue,
                     }),
@@ -316,167 +288,162 @@ export default function ClientApp() {
         recordTransaction();
     }, [clientSession?.company_number, urlParams.paymentStatus]);
 
-    // ─── Check if user already has a password in `users` table ───
+    // ─── Session bootstrap: Supabase owns sign-in, so ask it who is here ───
     useEffect(() => {
-        if (clientSession) return;
-        if (!urlParams.companyNumber || !urlParams.email) {
-            setAuthMode('missingParams');
-            return;
+        if (!supabase) {
+            setSessionChecked(true);
+            return undefined;
         }
 
-        const checkUserAccount = async () => {
-            setAuthMode('checking');
-            setAuthError(null);
+        let active = true;
+        supabase.auth.getSession().then(({ data }) => {
+            if (!active) return;
+            setSession(data?.session ?? null);
+            setSessionChecked(true);
+        });
 
-            try {
-                const res = await fetch(
-                    `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                        urlParams.companyNumber
-                    )}&email=eq.${encodeURIComponent(urlParams.email)}&select=*&limit=1`,
-                    {
-                        method: 'GET',
-                        headers: supabaseHeaders,
-                    }
-                );
+        const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+            setSession(nextSession ?? null);
+            setSessionChecked(true);
+        });
 
-                if (!res.ok) {
-                    throw new Error(`Unable to verify account (${res.status}).`);
-                }
-
-                const data = await res.json();
-                if (Array.isArray(data) && data.length > 0 && data[0].password_hash) {
-                    setExistingUser(data[0]);
-                    setAuthMode('login');
-                } else {
-                    setExistingUser(Array.isArray(data) && data.length > 0 ? data[0] : null);
-                    setAuthMode('firstVisit');
-                }
-            } catch (err) {
-                console.error('[Check User Error]', err);
-                setAuthError(err.message || 'Could not check account status.');
-                setAuthMode('login');
-            }
+        return () => {
+            active = false;
+            listener?.subscription?.unsubscribe();
         };
+    }, []);
 
-        checkUserAccount();
-    }, [clientSession, urlParams.companyNumber, urlParams.email]);
-
-    // ─── Load client portal data once authenticated ───
+    // ─── The `email` in a filing link is only a pre-fill. Drop it from the address bar
+    // once the sign-in screen has it, so it is not left on screen or in a shared link.
     useEffect(() => {
-        if (!clientSession?.company_number) return;
-        loadClientData(clientSession.company_number);
-    }, [clientSession?.company_number]);
+        if (typeof window === 'undefined') return;
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('email')) return;
+        url.searchParams.delete('email');
+        window.history.replaceState({}, '', url.toString());
+    }, []);
 
-    const loadClientData = async (companyNumber) => {
-        if (!companyNumber) return;
-        const cleanNum = normaliseCompanyNumber(companyNumber);
+    // ─── Before sign-in: show the company exactly as the public register does ───
+    useEffect(() => {
+        if (!companyNumber || clientSession) return undefined;
+
+        let active = true;
+        setPublicCompany(null);
+        setPublicCompanyError(null);
+
+        fetch(`${CH_API_BASE}/company/${encodeURIComponent(companyNumber)}`)
+            .then(async (res) => {
+                if (!res.ok) {
+                    const body = await res.json().catch(() => ({}));
+                    throw new Error(
+                        body?.error?.message || "We couldn't load that company from the public register."
+                    );
+                }
+                return res.json();
+            })
+            .then((data) => {
+                if (active) setPublicCompany(data);
+            })
+            .catch((err) => {
+                if (active) setPublicCompanyError(err.message);
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [companyNumber, clientSession]);
+
+    const loadClientData = useCallback(async (number) => {
+        const cleanNum = normaliseCompanyNumber(number);
+        if (!cleanNum) return;
+
+        const token = await getAccessToken();
+        if (!token) return;
+
         setLoading(true);
         setError(null);
 
         try {
-            const chHeaders = {
-                Authorization: 'Basic ' + btoa(`${CH_API_KEY}:`),
-            };
+            const res = await fetch(
+                `${PORTAL_API}?action=profile&company_number=${encodeURIComponent(cleanNum)}`,
+                { headers: { Authorization: `Bearer ${token}` } }
+            );
+            const data = await res.json().catch(() => ({}));
 
-            const [
-                compRes,
-                chProfileRes,
-                chOfficersRes,
-                historyRes,
-                chargeRes,
-                veriffRes,
-            ] = await Promise.all([
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodeURIComponent(cleanNum)}&select=*&limit=1`,
-                    { method: 'GET', headers: supabaseHeaders }
-                ),
-                fetch(`${CH_API_BASE}/company/${encodeURIComponent(cleanNum)}`, {
-                    method: 'GET',
-                    headers: chHeaders,
-                }).catch(() => null),
-                fetch(`${CH_API_BASE}/company/${encodeURIComponent(cleanNum)}/officers`, {
-                    method: 'GET',
-                    headers: chHeaders,
-                }).catch(() => null),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/confirmation_statements?company_number=eq.${encodeURIComponent(
-                        cleanNum
-                    )}&select=*&order=created_at.desc`,
-                    { method: 'GET', headers: supabaseHeaders }
-                ).catch(() => null),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
-                    { method: 'GET', headers: supabaseHeaders }
-                ).catch(() => null),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodeURIComponent(
-                        cleanNum
-                    )}&select=*&order=updated_at.desc`,
-                    { method: 'GET', headers: supabaseHeaders }
-                ).catch(() => null),
-            ]);
-
-            if (compRes && compRes.ok) {
-                const compData = await compRes.json();
-                if (Array.isArray(compData) && compData.length > 0) {
-                    setCompanyRecord(compData[0]);
-                    setEmailInput(compData[0].email || clientSession?.email || '');
-                } else {
-                    setEmailInput(clientSession?.email || '');
-                }
+            if (!res.ok) {
+                throw new Error(data?.error?.message || 'We could not load your company details.');
             }
 
-            if (chProfileRes && chProfileRes.ok) {
-                const profileJson = await chProfileRes.json();
-                setChProfile(profileJson);
-            }
-
-            if (chOfficersRes && chOfficersRes.ok) {
-                const officersJson = await chOfficersRes.json();
-                const activeDirectors = (officersJson?.items || [])
-                    .filter((item) => !item.resigned_on)
-                    .map((item) => ({
-                        name: formatOfficerName(item.name),
-                        role: formatStatus(item.officer_role),
-                        appointed_on: item.appointed_on || null,
-                        nationality: item.nationality || '—',
-                        country_of_residence: item.country_of_residence || '—',
-                        occupation: item.occupation || '—',
-                    }));
-                setDirectors(activeDirectors);
-            }
-
-            if (historyRes && historyRes.ok) {
-                const histJson = await historyRes.json();
-                setFilingHistory(Array.isArray(histJson) ? histJson : []);
-            }
-
-            if (chargeRes && chargeRes.ok) {
-                const chargeJson = await chargeRes.json();
-                if (Array.isArray(chargeJson) && chargeJson.length > 0 && chargeJson[0].fee !== null) {
-                    setServiceFee(Number(chargeJson[0].fee));
-                }
-            }
-
-            if (veriffRes && veriffRes.ok) {
-                const veriffJson = await veriffRes.json();
-                if (Array.isArray(veriffJson)) {
-                    const statusMap = {};
-                    veriffJson.forEach((row) => {
-                        if (row.director_name && !statusMap[row.director_name]) {
-                            statusMap[row.director_name] = mapDbVeriffStatus(row.status);
-                        }
-                    });
-                    setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
-                }
-            }
+            setChProfile(data.company || null);
+            setEligibility(data.eligibility || null);
+            setDirectors(
+                (data.directors || []).map((officer) => ({
+                    name: formatOfficerName(officer.name),
+                    role: formatStatus(officer.officer_role),
+                    appointed_on: officer.appointed_on || null,
+                    nationality: officer.nationality || '—',
+                    country_of_residence: officer.country_of_residence || '—',
+                    occupation: officer.occupation || '—',
+                    identity_verification_details: officer.identity_verification_details || null,
+                }))
+            );
+            setFilingHistory(Array.isArray(data.filings) ? data.filings : []);
+            setServiceFee(data.price?.total ?? null);
+            setCompanyRecord(
+                data.company
+                    ? {
+                          company_number: data.company.company_number,
+                          company_name: data.company.company_name,
+                          // The signed-in account's own address, never one we scraped.
+                          email: data.user?.email || '',
+                      }
+                    : null
+            );
         } catch (err) {
             console.error('[Load Client Data Error]', err);
-            setError(err.message || 'Unable to load company portal details.');
+            setError(err.message || 'We could not load your company details.');
         } finally {
             setLoading(false);
         }
-    };
+    }, []);
+
+    // ─── After sign-in: claim the company, then load what the portal shows ───
+    useEffect(() => {
+        if (!session || !companyNumber) return undefined;
+
+        let active = true;
+        setError(null);
+
+        (async () => {
+            try {
+                const claimRes = await fetch(`${PORTAL_API}?action=claim`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${session.access_token}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ company_number: companyNumber }),
+                });
+                const claim = await claimRes.json().catch(() => ({}));
+                if (!claimRes.ok) {
+                    throw new Error(claim?.error?.message || 'We could not open your company portal.');
+                }
+                if (!active) return;
+
+                setEligibility(claim.eligibility || null);
+                await loadClientData(companyNumber);
+            } catch (err) {
+                if (!active) return;
+                console.error('[Portal bootstrap error]', err);
+                setError(err.message || 'We could not open your company portal.');
+                setLoading(false);
+            }
+        })();
+
+        return () => {
+            active = false;
+        };
+    }, [session, companyNumber, loadClientData]);
 
     // ─── Helpers ───
     function formatOfficerName(name) {
@@ -586,37 +553,13 @@ export default function ClientApp() {
             .replace(/\b\w/g, (char) => char.toUpperCase());
     }
 
-    // ─── Send Email Notification (used when changing password from Login page) ───
-    const sendPasswordChangeEmail = async (email, companyNumber) => {
-        try {
-            const res = await fetch(EMAIL_NOTIFY_URL, {
-                method: 'POST',
-                headers: {
-                    apikey: SUPABASE_ANON_KEY,
-                    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    email,
-                    company_number: companyNumber,
-                    subject: 'Your Client Portal Password Was Changed',
-                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact Sales@NoirSoft.net immediately.`,
-                }),
-            });
-            return res.ok;
-        } catch (err) {
-            console.warn('[Email Notification Warning]', err);
-            return false;
-        }
-    };
-
     // ─── Save Veriff verification status into `director_verifications` table ───
     const saveDirectorVerificationStatus = async ({ sessionId, companyNumber, directorName, status }) => {
         if (!sessionId || !companyNumber || !directorName) return;
 
         try {
             const res = await fetch(
-                `${SUPABASE_URL}/rest/v1/director_verifications?on_conflict=session_id`,
+                `${supabaseUrl}/rest/v1/director_verifications?on_conflict=session_id`,
                 {
                     method: 'POST',
                     headers: {
@@ -852,267 +795,75 @@ export default function ClientApp() {
         }
     };
 
-    // ─── 1. First Visit: Create Password & Login ───
-    const handleCreatePasswordAndLogin = async (e) => {
+    // ─── 1. Change the account email ───
+    // Supabase emails a confirmation link to both the old and the new address, so an
+    // address can never be swapped silently.
+    const handleChangeAccountEmail = async (e) => {
         e.preventDefault();
-        setAuthError(null);
-        setAuthSuccess(null);
-
-        if (passwordInput.length < 6) {
-            setAuthError('Password must be at least 6 characters long.');
-            return;
-        }
-        if (passwordInput !== confirmPasswordInput) {
-            setAuthError('Passwords do not match.');
-            return;
-        }
-
-        setAuthLoading(true);
-        try {
-            const hashed = await hashPassword(passwordInput);
-            let savedUser = null;
-
-            if (existingUser?.id) {
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${existingUser.id}`, {
-                    method: 'PATCH',
-                    headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                    body: JSON.stringify({ password_hash: hashed }),
-                });
-                if (!res.ok) throw new Error(`Could not save password (${res.status}).`);
-                const data = await res.json();
-                savedUser = Array.isArray(data) ? data[0] : existingUser;
-            } else {
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/users`, {
-                    method: 'POST',
-                    headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                    body: JSON.stringify({
-                        company_number: urlParams.companyNumber,
-                        email: urlParams.email,
-                        password_hash: hashed,
-                    }),
-                });
-                if (!res.ok) throw new Error(`Could not create portal account (${res.status}).`);
-                const data = await res.json();
-                savedUser = Array.isArray(data) ? data[0] : null;
-            }
-
-            const sessionPayload = {
-                id: savedUser?.id || null,
-                company_number: urlParams.companyNumber,
-                email: urlParams.email,
-            };
-            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
-            setClientSession(sessionPayload);
-            setPasswordInput('');
-            setConfirmPasswordInput('');
-        } catch (err) {
-            console.error('[Create Password Error]', err);
-            setAuthError(err.message || 'Could not create password.');
-        } finally {
-            setAuthLoading(false);
-        }
-    };
-
-    // ─── 2. Returning Visit: Login with Password ───
-    const handleLogin = async (e) => {
-        e.preventDefault();
-        setAuthError(null);
-        setAuthSuccess(null);
-
-        if (!passwordInput) {
-            setAuthError('Please enter your password.');
-            return;
-        }
-
-        setAuthLoading(true);
-        try {
-            const hashed = await hashPassword(passwordInput);
-            const res = await fetch(
-                `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                    urlParams.companyNumber
-                )}&email=eq.${encodeURIComponent(urlParams.email)}&select=*&limit=1`,
-                { method: 'GET', headers: supabaseHeaders }
-            );
-
-            if (!res.ok) throw new Error(`Login verification failed (${res.status}).`);
-            const data = await res.json();
-            const userRecord = Array.isArray(data) && data.length > 0 ? data[0] : null;
-
-            if (!userRecord || userRecord.password_hash !== hashed) {
-                throw new Error('Incorrect password. Please try again or reset your password.');
-            }
-
-            const sessionPayload = {
-                id: userRecord.id,
-                company_number: urlParams.companyNumber,
-                email: urlParams.email,
-            };
-            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
-            setClientSession(sessionPayload);
-            setPasswordInput('');
-        } catch (err) {
-            console.error('[Login Error]', err);
-            setAuthError(err.message || 'Unable to sign in.');
-        } finally {
-            setAuthLoading(false);
-        }
-    };
-
-    // ─── 3. Reset Password From Login Screen ───
-    const handleResetPasswordFromLogin = async (e) => {
-        e.preventDefault();
-        setAuthError(null);
-        setAuthSuccess(null);
-
-        if (passwordInput.length < 6) {
-            setAuthError('New password must be at least 6 characters long.');
-            return;
-        }
-        if (passwordInput !== confirmPasswordInput) {
-            setAuthError('Passwords do not match.');
-            return;
-        }
-
-        setAuthLoading(true);
-        try {
-            const hashed = await hashPassword(passwordInput);
-            const res = await fetch(
-                `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                    urlParams.companyNumber
-                )}&email=eq.${encodeURIComponent(urlParams.email)}`,
-                {
-                    method: 'PATCH',
-                    headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                    body: JSON.stringify({ password_hash: hashed }),
-                }
-            );
-
-            if (!res.ok) throw new Error(`Password reset failed (${res.status}).`);
-            await sendPasswordChangeEmail(urlParams.email, urlParams.companyNumber);
-
-            setPasswordInput('');
-            setConfirmPasswordInput('');
-            setAuthSuccess('Your password has been updated. Please sign in with your new password.');
-            setAuthMode('login');
-        } catch (err) {
-            console.error('[Reset Password Error]', err);
-            setAuthError(err.message || 'Could not reset password.');
-        } finally {
-            setAuthLoading(false);
-        }
-    };
-
-    // ─── 4. In-Portal Email Update ───
-    const handleSaveEmail = async (e) => {
-        e.preventDefault();
-        const trimmed = emailInput.trim().toLowerCase();
-        if (!trimmed || !trimmed.includes('@')) {
-            setEmailMessage({ type: 'error', text: 'Please enter a valid email address.' });
-            return;
-        }
-
-        setEmailSaving(true);
+        const next = emailDraft.trim().toLowerCase();
         setEmailMessage(null);
 
-        try {
-            await Promise.all([
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodeURIComponent(displayCompanyNumber)}`,
-                    {
-                        method: 'PATCH',
-                        headers: supabaseHeaders,
-                        body: JSON.stringify({ email: trimmed }),
-                    }
-                ),
-                fetch(
-                    `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(displayCompanyNumber)}`,
-                    {
-                        method: 'PATCH',
-                        headers: supabaseHeaders,
-                        body: JSON.stringify({ email: trimmed }),
-                    }
-                ),
-            ]);
-
-            const updatedSession = { ...clientSession, email: trimmed };
-            localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(updatedSession));
-            setClientSession(updatedSession);
-            setCompanyRecord((prev) => (prev ? { ...prev, email: trimmed } : prev));
-            setIsEditingEmail(false);
-            setEmailMessage({ type: 'success', text: 'Notification email address updated.' });
-        } catch (err) {
-            console.error('[Update Email Error]', err);
-            setEmailMessage({ type: 'error', text: 'Could not update email address.' });
-        } finally {
-            setEmailSaving(false);
-        }
-    };
-
-    // ─── 5. In-Portal Password Update ───
-    const handleChangePasswordInPortal = async (e) => {
-        e.preventDefault();
-        setPwdMessage(null);
-
-        if (newPwd.length < 6) {
-            setPwdMessage({ type: 'error', text: 'New password must be at least 6 characters.' });
+        if (!next || !next.includes('@')) {
+            setEmailMessage({ type: 'error', text: 'Enter a valid email address.' });
             return;
         }
-        if (newPwd !== confirmNewPwd) {
-            setPwdMessage({ type: 'error', text: 'New passwords do not match.' });
+        if (next === clientSession?.email) {
+            setEmailMessage({ type: 'error', text: 'That is already your email address.' });
+            return;
+        }
+        if (!supabase) {
+            setEmailMessage({
+                type: 'error',
+                text: 'Account changes are not available on this build. Please contact us.',
+            });
             return;
         }
 
-        setPwdSaving(true);
+        setEmailBusy(true);
         try {
-            const currentHash = await hashPassword(currentPwd);
-            const verifyRes = await fetch(
-                `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                    displayCompanyNumber
-                )}&email=eq.${encodeURIComponent(clientSession.email)}&select=password_hash&limit=1`,
-                { method: 'GET', headers: supabaseHeaders }
-            );
-            const verifyData = await verifyRes.json();
-            if (!Array.isArray(verifyData) || verifyData[0]?.password_hash !== currentHash) {
-                throw new Error('Current password is incorrect.');
-            }
-
-            const newHash = await hashPassword(newPwd);
-            const patchRes = await fetch(
-                `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
-                    displayCompanyNumber
-                )}&email=eq.${encodeURIComponent(clientSession.email)}`,
-                {
-                    method: 'PATCH',
-                    headers: supabaseHeaders,
-                    body: JSON.stringify({ password_hash: newHash }),
-                }
-            );
-
-            if (!patchRes.ok) throw new Error('Failed to update password.');
-
-            setCurrentPwd('');
-            setNewPwd('');
-            setConfirmNewPwd('');
-            setPwdMessage({ type: 'success', text: 'Password updated successfully.' });
+            const { error: updateError } = await supabase.auth.updateUser({ email: next });
+            if (updateError) throw updateError;
+            setEmailMessage({
+                type: 'success',
+                text: `We've sent a confirmation link to ${next}. Your current address keeps working until you confirm it.`,
+            });
+            setEmailDraft('');
         } catch (err) {
-            setPwdMessage({ type: 'error', text: err.message || 'Could not update password.' });
+            console.error('[Account email change error]', err);
+            setEmailMessage({
+                type: 'error',
+                text: 'We could not start that change. Please try again, or contact us.',
+            });
         } finally {
-            setPwdSaving(false);
+            setEmailBusy(false);
         }
     };
 
-    // ─── Logout ───
-    const handleLogout = () => {
-        localStorage.removeItem(CLIENT_STORAGE_KEY);
-        setClientSession(null);
+    // ─── 2. Sign out of this device, or of every device ───
+    const handleLogout = async () => {
+        await supabase?.auth.signOut();
+        setSession(null);
         setCompanyRecord(null);
         setChProfile(null);
         setDirectors([]);
         setFilingHistory([]);
-        setPasswordInput('');
-        setConfirmPasswordInput('');
-        setAuthError(null);
-        setAuthSuccess(null);
+        setServiceFee(null);
+        setError(null);
+        setEmailMessage(null);
+        setEmailDraft('');
+    };
+
+    const handleSignOutEverywhere = async () => {
+        await supabase?.auth.signOut({ scope: 'global' });
+        setSession(null);
+        setCompanyRecord(null);
+        setChProfile(null);
+        setDirectors([]);
+        setFilingHistory([]);
+        setServiceFee(null);
+        setError(null);
+        setEmailMessage(null);
+        setEmailDraft('');
     };
 
     // =========================================================================
@@ -1159,171 +910,66 @@ export default function ClientApp() {
                             </div>
                         )}
 
-                        {authMode === 'firstVisit' && (
-                            <form onSubmit={handleCreatePasswordAndLogin} className="cf-auth-body">
-                                <h1 className="cf-auth-title">Set Your Portal Password</h1>
-                                <p className="cf-auth-subtitle">
-                                    Create a password to review and approve the Confirmation Statement (CS01) for your company.
-                                </p>
+                        {authMode === 'signIn' && (
+                            <>
+                                {publicCompany && (
+                                    <div className="cf-auth-body" style={{ paddingBottom: 0 }}>
+                                        <h2 className="cf-auth-title" style={{ fontSize: 22 }}>
+                                            {publicCompany.company_name}
+                                        </h2>
+                                        <p className="cf-auth-subtitle">
+                                            Company number {publicCompany.company_number} ·{' '}
+                                            {formatStatus(publicCompany.company_status || 'unknown')}
+                                        </p>
 
-                                <div className="cf-locked-meta">
-                                    <div>
-                                        <span className="cf-meta-label">Company Number</span>
-                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
+                                        <dl className="cf-dl">
+                                            <div className="cf-dl-row">
+                                                <dt>Registered office</dt>
+                                                <dd>
+                                                    {formatAddress(publicCompany.registered_office_address)}
+                                                </dd>
+                                            </div>
+                                            <div className="cf-dl-row">
+                                                <dt>Next confirmation date</dt>
+                                                <dd>
+                                                    {formatDate(
+                                                        publicCompany.confirmation_statement?.next_made_up_to
+                                                    )}
+                                                </dd>
+                                            </div>
+                                            <div className="cf-dl-row">
+                                                <dt>Deadline</dt>
+                                                <dd>
+                                                    {formatDate(publicCompany.confirmation_statement?.next_due)}
+                                                </dd>
+                                            </div>
+                                        </dl>
+
+                                        <p className="cf-muted-text" style={{ fontSize: 12 }}>
+                                            From the public Companies House register.
+                                        </p>
                                     </div>
-                                    <div>
-                                        <span className="cf-meta-label">Registered Email</span>
-                                        <span className="cf-meta-val">{urlParams.email}</span>
+                                )}
+
+                                {publicCompanyError && (
+                                    <div className="cf-auth-body" style={{ paddingBottom: 0 }}>
+                                        <div className="cf-banner cf-banner-error" role="alert">
+                                            {publicCompanyError}
+                                        </div>
+                                        <p className="cf-auth-subtitle">
+                                            You can still sign in. We will look the company up again.
+                                        </p>
                                     </div>
-                                </div>
+                                )}
 
-                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
-
-                                <div className="cf-field">
-                                    <label htmlFor="new-password">Create Password (min. 6 characters)</label>
-                                    <input
-                                        id="new-password"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={passwordInput}
-                                        onChange={(e) => setPasswordInput(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="cf-input"
-                                    />
-                                </div>
-
-                                <div className="cf-field">
-                                    <label htmlFor="confirm-password">Confirm Password</label>
-                                    <input
-                                        id="confirm-password"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={confirmPasswordInput}
-                                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="cf-input"
-                                    />
-                                </div>
-
-                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
-                                    {authLoading ? 'Creating Account…' : 'Create Password & Enter Portal →'}
-                                </button>
-                            </form>
+                                <SignIn
+                                    initialEmail={urlParams.email}
+                                    companyNumber={companyNumber}
+                                    onSignedIn={(nextSession) => setSession(nextSession)}
+                                />
+                            </>
                         )}
 
-                        {authMode === 'login' && (
-                            <form onSubmit={handleLogin} className="cf-auth-body">
-                                <h1 className="cf-auth-title">Sign In to Client Portal</h1>
-                                <p className="cf-auth-subtitle">
-                                    Enter your password to manage your UK Confirmation Statement filing.
-                                </p>
-
-                                <div className="cf-locked-meta">
-                                    <div>
-                                        <span className="cf-meta-label">Company Number</span>
-                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
-                                    </div>
-                                    <div>
-                                        <span className="cf-meta-label">Email</span>
-                                        <span className="cf-meta-val">{urlParams.email}</span>
-                                    </div>
-                                </div>
-
-                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
-                                {authSuccess && <div className="cf-banner cf-banner-success">{authSuccess}</div>}
-
-                                <div className="cf-field">
-                                    <label htmlFor="login-password">Password</label>
-                                    <input
-                                        id="login-password"
-                                        type="password"
-                                        required
-                                        value={passwordInput}
-                                        onChange={(e) => setPasswordInput(e.target.value)}
-                                        placeholder="Enter your password"
-                                        className="cf-input"
-                                    />
-                                </div>
-
-                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
-                                    {authLoading ? 'Signing In…' : 'Sign In to Portal →'}
-                                </button>
-
-                                <div className="cf-auth-footer-links">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setAuthError(null);
-                                            setAuthSuccess(null);
-                                            setPasswordInput('');
-                                            setConfirmPasswordInput('');
-                                            setAuthMode('resetFromLogin');
-                                        }}
-                                        className="cf-link-btn"
-                                    >
-                                        Forgot or reset password?
-                                    </button>
-                                </div>
-                            </form>
-                        )}
-
-                        {authMode === 'resetFromLogin' && (
-                            <form onSubmit={handleResetPasswordFromLogin} className="cf-auth-body">
-                                <h1 className="cf-auth-title">Reset Portal Password</h1>
-                                <p className="cf-auth-subtitle">
-                                    Set a new password for <strong>{urlParams.companyNumber}</strong>. An email confirmation will be sent to <strong>{urlParams.email}</strong>.
-                                </p>
-
-                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
-
-                                <div className="cf-field">
-                                    <label htmlFor="reset-password">New Password</label>
-                                    <input
-                                        id="reset-password"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={passwordInput}
-                                        onChange={(e) => setPasswordInput(e.target.value)}
-                                        placeholder="At least 6 characters"
-                                        className="cf-input"
-                                    />
-                                </div>
-
-                                <div className="cf-field">
-                                    <label htmlFor="reset-confirm">Confirm New Password</label>
-                                    <input
-                                        id="reset-confirm"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={confirmPasswordInput}
-                                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                                        placeholder="Repeat new password"
-                                        className="cf-input"
-                                    />
-                                </div>
-
-                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
-                                    {authLoading ? 'Updating Password…' : 'Update Password'}
-                                </button>
-
-                                <div className="cf-auth-footer-links">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setAuthError(null);
-                                            setAuthMode('login');
-                                        }}
-                                        className="cf-link-btn"
-                                    >
-                                        ← Back to Sign In
-                                    </button>
-                                </div>
-                            </form>
-                        )}
                     </div>
                 </main>
             </div>
@@ -1338,7 +984,7 @@ export default function ClientApp() {
         { id: 'preparation', label: 'File CS01 Statement' },
         { id: 'directors', label: `Directors (${directors.length})` },
         { id: 'history', label: `Filing History (${filingHistory.length})` },
-        { id: 'password', label: 'Account & Security' },
+        { id: 'account', label: 'Account' },
     ];
 
     return (
@@ -1449,6 +1095,11 @@ export default function ClientApp() {
 
                 {/* Global Alerts */}
                 {error && <div className="cf-banner cf-banner-error">{error}</div>}
+                {eligibility && eligibility.eligible === false && (
+                    <div className="cf-banner cf-banner-error" role="alert">
+                        {(eligibility.reasons || []).join(' ')}
+                    </div>
+                )}
                 {paymentMessage && (
                     <div className={`cf-banner ${paymentMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
                         {paymentMessage.text}
@@ -1584,51 +1235,22 @@ export default function ClientApp() {
                                 <div className="cf-email-box">
                                     <div className="cf-email-box-top">
                                         <span className="cf-meta-label">Deadline Alert Email</span>
-                                        {!isEditingEmail && (
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setIsEditingEmail(true);
-                                                    setEmailMessage(null);
-                                                }}
-                                                className="cf-link-btn"
-                                            >
-                                                Edit
-                                            </button>
-                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => setView('account')}
+                                            className="cf-link-btn"
+                                        >
+                                            Change in Account →
+                                        </button>
                                     </div>
 
-                                    {!isEditingEmail ? (
-                                        <p className="cf-email-val">
-                                            {companyRecord?.email || clientSession?.email || 'No email set'}
-                                        </p>
-                                    ) : (
-                                        <form onSubmit={handleSaveEmail} className="cf-inline-form">
-                                            <input
-                                                type="email"
-                                                required
-                                                value={emailInput}
-                                                onChange={(e) => setEmailInput(e.target.value)}
-                                                className="cf-input"
-                                            />
-                                            <button type="submit" disabled={emailSaving} className="cf-btn cf-btn-emerald">
-                                                {emailSaving ? 'Saving…' : 'Save'}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setIsEditingEmail(false)}
-                                                className="cf-btn cf-btn-secondary"
-                                            >
-                                                Cancel
-                                            </button>
-                                        </form>
-                                    )}
-
-                                    {emailMessage && (
-                                        <p className={`cf-mini-msg ${emailMessage.type === 'success' ? 'text-emerald' : 'text-red'}`}>
-                                            {emailMessage.text}
-                                        </p>
-                                    )}
+                                    <p className="cf-email-val">
+                                        {clientSession?.email || 'No email address on this account'}
+                                    </p>
+                                    <p className="cf-muted-text" style={{ fontSize: 12 }}>
+                                        This is the address you signed in with. We never show an address
+                                        we hold for anyone else.
+                                    </p>
                                 </div>
 
                                 <div className="cf-officers-preview">
@@ -1975,65 +1597,75 @@ export default function ClientApp() {
                 )}
 
                 {/* ============================================================= */}
-                {/* VIEW 5: ACCOUNT & PASSWORD SECURITY                           */}
+                {/* VIEW 5: ACCOUNT                                                */}
                 {/* ============================================================= */}
-                {view === 'password' && (
+                {view === 'account' && (
                     <div className="cf-card" style={{ maxWidth: 560 }}>
                         <div className="cf-card-header">
                             <div>
-                                <h2 className="cf-card-title">Account &amp; Password Security</h2>
+                                <h2 className="cf-card-title">Account</h2>
                                 <p className="cf-card-desc">
-                                    Update your portal login password for {clientSession.email}.
+                                    You sign in with a one-time code sent to your email, so there is no
+                                    password to manage.
                                 </p>
                             </div>
                         </div>
 
-                        {pwdMessage && (
-                            <div className={`cf-banner ${pwdMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
-                                {pwdMessage.text}
+                        {emailMessage && (
+                            <div
+                                className={`cf-banner ${emailMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}
+                                role="status"
+                            >
+                                {emailMessage.text}
                             </div>
                         )}
 
-                        <form onSubmit={handleChangePasswordInPortal} className="cf-auth-body" style={{ marginTop: 16 }}>
+                        <dl className="cf-dl" style={{ marginTop: 16 }}>
+                            <div className="cf-dl-row">
+                                <dt>Email address</dt>
+                                <dd>{clientSession?.email || '—'}</dd>
+                            </div>
+                            <div className="cf-dl-row">
+                                <dt>Company</dt>
+                                <dd>
+                                    {displayCompanyName} ({displayCompanyNumber})
+                                </dd>
+                            </div>
+                        </dl>
+
+                        <form onSubmit={handleChangeAccountEmail} className="cf-auth-body" style={{ marginTop: 8 }}>
                             <div className="cf-field">
-                                <label htmlFor="cur-pwd">Current Password</label>
+                                <label htmlFor="account-email">New email address</label>
                                 <input
-                                    id="cur-pwd"
-                                    type="password"
-                                    required
-                                    value={currentPwd}
-                                    onChange={(e) => setCurrentPwd(e.target.value)}
+                                    id="account-email"
+                                    type="email"
+                                    autoComplete="email"
+                                    value={emailDraft}
+                                    onChange={(e) => setEmailDraft(e.target.value)}
+                                    placeholder={clientSession?.email || 'you@company.co.uk'}
                                     className="cf-input"
                                 />
                             </div>
-                            <div className="cf-field">
-                                <label htmlFor="portal-new-pwd">New Password (min. 6 characters)</label>
-                                <input
-                                    id="portal-new-pwd"
-                                    type="password"
-                                    required
-                                    minLength={6}
-                                    value={newPwd}
-                                    onChange={(e) => setNewPwd(e.target.value)}
-                                    className="cf-input"
-                                />
-                            </div>
-                            <div className="cf-field">
-                                <label htmlFor="portal-confirm-pwd">Confirm New Password</label>
-                                <input
-                                    id="portal-confirm-pwd"
-                                    type="password"
-                                    required
-                                    minLength={6}
-                                    value={confirmNewPwd}
-                                    onChange={(e) => setConfirmNewPwd(e.target.value)}
-                                    className="cf-input"
-                                />
-                            </div>
-                            <button type="submit" disabled={pwdSaving} className="cf-btn cf-btn-emerald">
-                                {pwdSaving ? 'Updating Password…' : 'Update Password'}
+                            <button type="submit" disabled={emailBusy} className="cf-btn cf-btn-emerald">
+                                {emailBusy ? 'Sending the link…' : 'Send confirmation link'}
                             </button>
                         </form>
+
+                        <div
+                            className="cf-card-actions"
+                            style={{ marginTop: 24, display: 'flex', gap: 12, flexWrap: 'wrap' }}
+                        >
+                            <button type="button" onClick={handleLogout} className="cf-btn cf-btn-secondary">
+                                Sign out
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleSignOutEverywhere}
+                                className="cf-btn cf-btn-danger-soft"
+                            >
+                                Sign out of all devices
+                            </button>
+                        </div>
                     </div>
                 )}
             </main>

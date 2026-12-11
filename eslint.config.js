@@ -12,8 +12,10 @@ export default [
             ecmaVersion: 2024,
             sourceType: 'module',
             globals: {
+                AbortController: 'readonly',
                 AbortSignal: 'readonly',
                 Buffer: 'readonly',
+                ReadableStream: 'readonly',
                 TextEncoder: 'readonly',
                 URL: 'readonly',
                 URLSearchParams: 'readonly',

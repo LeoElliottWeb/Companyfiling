@@ -1,27 +1,34 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import dns from 'node:dns';
 
-// Force Node.js to use Cloudflare's DNS to bypass local network issues
-dns.setDefaultResultOrder('ipv4first');
-dns.setServers(['1.1.1.1', '8.8.8.8']);
+export default defineConfig(({ mode }) => {
+    // '' as the prefix loads every variable (not just VITE_*), so the dev proxy can
+    // sign its Companies House requests. Nothing loaded here reaches the bundle.
+    const env = loadEnv(mode, process.cwd(), '');
+    const chApiKey = env.COMPANIES_HOUSE_API_KEY;
 
-export default defineConfig({
-    plugins: [react()],
-    server: {
-        proxy: {
-            '/api/supabase': {
-                target: 'https://xpltoolhjzsunvsqqkro.supabase.co',
-                changeOrigin: true,
-                secure: false,
-                rewrite: (path) => path.replace(/^\/api\/supabase/, ''),
+    return {
+        plugins: [react()],
+        server: {
+            proxy: {
+                // Mirrors the /api/ch -> api/ch-proxy rewrite in vercel.json, so the
+                // browser never sees the Companies House key in development either.
+                '/api/ch': {
+                    target: 'https://api.company-information.service.gov.uk',
+                    changeOrigin: true,
+                    secure: true,
+                    rewrite: (path) => path.replace(/^\/api\/ch/, ''),
+                    configure: (proxy) => {
+                        proxy.on('proxyReq', (proxyReq) => {
+                            if (!chApiKey) return;
+                            proxyReq.setHeader(
+                                'Authorization',
+                                `Basic ${Buffer.from(`${chApiKey}:`).toString('base64')}`
+                            );
+                        });
+                    },
+                },
             },
-            '/api/ch': {
-                target: 'https://api.company-information.service.gov.uk',
-                changeOrigin: true,
-                secure: false,
-                rewrite: (path) => path.replace(/^\/api\/ch/, ''),
-            }
-        }
-    }
+        },
+    };
 });

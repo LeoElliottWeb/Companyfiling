@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/ch/:path*",
-      "destination": "https://api.company-information.service.gov.uk/:path*"
+      "destination": "/api/ch-proxy?path=:path*"
     },
     {
       "source": "/(.*)",
