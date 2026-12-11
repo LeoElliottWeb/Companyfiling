@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>File a confirmation statement online for £75 · companyfiling.online</title>
+    <meta
+        name="description"
+        content="We check your company against the public register, collect what Companies House now requires, and submit your confirmation statement. £75 in total, including the £50 Companies House fee."
+    />
+    <link rel="canonical" href="https://www.companyfiling.online/info" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="companyfiling.online" />
+    <meta property="og:title" content="File a confirmation statement online for £75" />
+    <meta
+        property="og:description"
+        content="£75 in total: the £50 Companies House fee plus a £25 service fee. We are a private service, not Companies House."
+    />
+    <meta property="og:url" content="https://www.companyfiling.online/info" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="File a confirmation statement online for £75" />
+    <meta
+        name="twitter:description"
+        content="£75 in total, including the £50 Companies House fee. We are a private service, not Companies House."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/info/styles.css" />
+    <script type="module" src="/info/main.js"></script>
+    <!--jsonld-->
+</head>
+<body class="bg-white text-slate-900">
+    <a class="cf-skip" href="#main">Skip to content</a>
+
+    <header class="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div class="mx-auto flex max-w-6xl flex-wrap items-center gap-4 px-5 py-3">
+            <a class="cf-brand" href="/info">
+                <svg viewBox="0 0 120 92" aria-hidden="true" class="h-7 w-9">
+                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="#1e3a8a" />
+                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="#1e3a8a" />
+                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="#0284c7" />
+                    <path d="M89 18v16h16z" fill="#14b8a6" />
+                </svg>
+                <span>companyfiling<span class="text-blue-600">.online</span></span>
+            </a>
+
+            <nav class="order-3 w-full md:order-2 md:ml-6 md:w-auto" aria-label="Main">
+                <ul class="flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-600">
+                    <li><a href="#how" class="hover:text-slate-900">How it works</a></li>
+                    <li><a href="#pricing" class="hover:text-slate-900">Pricing</a></li>
+                    <li><a href="#what-you-need" class="hover:text-slate-900">What you’ll need</a></li>
+                    <li><a href="#faq" class="hover:text-slate-900">FAQ</a></li>
+                    <li><a href="#about" class="hover:text-slate-900">About</a></li>
+                </ul>
+            </nav>
+
+            <div class="order-2 ml-auto flex items-center gap-3 md:order-3">
+                <a href="/client" class="text-sm font-medium text-blue-600 hover:underline">Sign in</a>
+                <a href="#get-started" class="cf-btn cf-btn-primary">Start filing</a>
+            </div>
+        </div>
+    </header>
+
+    <main id="main">
+        <!-- ─────────────── Hero ─────────────── -->
+        <section class="mx-auto max-w-6xl px-5 pt-10 pb-14 md:pt-16">
+            <div class="grid items-start gap-10 md:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
+                <div>
+                    <h1 class="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-4xl md:text-[42px] md:leading-[1.1]">
+                        File your confirmation statement online: £75 all-in
+                    </h1>
+                    <p class="mt-4 max-w-xl text-lg text-slate-600">
+                        We check your company’s details against the public register, collect what Companies
+                        House now requires, and submit your statement for you.
+                    </p>
+
+                    <form
+                        id="company-search"
+                        class="mt-7 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+                        method="get"
+                        action="/client"
+                        novalidate
+                    >
+                        <div class="cf-field">
+                            <label for="company-input" class="cf-label">Company name or number</label>
+                            <div class="relative">
+                                <input
+                                    id="company-input"
+                                    class="cf-input"
+                                    type="text"
+                                    name="company_number"
+                                    placeholder="e.g. 12345678 or Example Trading Ltd"
+                                    autocomplete="off"
+                                    role="combobox"
+                                    aria-expanded="false"
+                                    aria-controls="company-listbox"
+                                    aria-autocomplete="list"
+                                    aria-describedby="search-status"
+                                />
+                                <ul id="company-listbox" class="cf-listbox" role="listbox" hidden></ul>
+                            </div>
+                        </div>
+
+                        <div id="company-chosen" class="cf-chosen" hidden></div>
+
+                        <div class="cf-field">
+                            <label for="email-input" class="cf-label">Your email address</label>
+                            <input
+                                id="email-input"
+                                class="cf-input"
+                                type="email"
+                                name="email"
+                                autocomplete="email"
+                                placeholder="you@company.co.uk"
+                                required
+                            />
+                            <p class="cf-hint">
+                                We email you a one-time code to sign in. No password to remember.
+                            </p>
+                        </div>
+
+                        <button type="submit" class="cf-btn cf-btn-primary cf-btn-block">
+                            Continue to your company →
+                        </button>
+                        <p id="search-status" class="cf-hint mt-2" role="status" aria-live="polite"></p>
+                    </form>
+
+                    <p class="mt-4 max-w-xl text-xs leading-relaxed text-slate-500">
+                        companyfiling.online is a private filing service run by {{fact:legalName}}. We are not
+                        Companies House and we are not part of the UK government. You can file your
+                        confirmation statement yourself, directly with Companies House, for £50.
+                    </p>
+
+                    <ul class="mt-6 grid gap-3 text-sm text-slate-700 sm:grid-cols-3">
+                        <li class="cf-fact">
+                            <span class="cf-fact-icon" aria-hidden="true">£</span>
+                            £50 Companies House fee included
+                        </li>
+                        <li class="cf-fact">
+                            <span class="cf-fact-icon" aria-hidden="true">🔒</span>
+                            Secure card payment by Stripe
+                        </li>
+                        <li class="cf-fact">
+                            <span class="cf-fact-icon" aria-hidden="true">∞</span>
+                            No subscription
+                        </li>
+                    </ul>
+                </div>
+
+                <!-- A mock-up of the real "check your answers" screen, in HTML and CSS. -->
+                <div class="cf-mock" aria-hidden="true">
+                    <div class="cf-mock-bar">
+                        <span class="cf-mock-dot"></span><span class="cf-mock-dot"></span><span class="cf-mock-dot"></span>
+                        <span class="cf-mock-url">companyfiling.online/client</span>
+                    </div>
+                    <div class="cf-mock-body">
+                        <p class="cf-mock-eyebrow">Confirmation statement</p>
+                        <p class="cf-mock-title">Check your answers</p>
+
+                        <div class="cf-mock-row"><span>Company</span><span class="cf-mock-strong">Example Trading Ltd</span></div>
+                        <div class="cf-mock-row"><span>Confirmation date</span><span class="cf-mock-strong">1 January 2027</span></div>
+                        <div class="cf-mock-row"><span>Directors’ codes</span><span class="cf-mock-ok">Given</span></div>
+                        <div class="cf-mock-row"><span>Registered email</span><span class="cf-mock-ok">Confirmed</span></div>
+                        <div class="cf-mock-row"><span>Declarations</span><span class="cf-mock-ok">All three</span></div>
+
+                        <div class="cf-mock-total"><span>Total</span><span>£75</span></div>
+                        <div class="cf-mock-btn">Pay £75 and continue</div>
+                        <p class="cf-mock-note">Secure payment by Stripe. We never see your card number.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─────────────── What you'll need ─────────────── -->
+        <section id="what-you-need" class="border-t border-slate-200 bg-slate-50 py-14">
+            <div class="mx-auto max-w-6xl px-5">
+                <h2 class="cf-h2">Three things to have ready</h2>
+                <p class="cf-lead">
+                    About 5 minutes if you have your codes. If you don’t, we tell you how to get them.
+                </p>
+
+                <div class="mt-8 grid gap-5 md:grid-cols-3">
+                    <article class="cf-card">
+                        <h3 class="cf-h3">Company authentication code</h3>
+                        <p class="cf-card-text">
+                            A 6-character code from Companies House. It authorises online filings, like a
+                            director’s signature.
+                        </p>
+                        <details class="cf-disclosure">
+                            <summary>Where do I find it?</summary>
+                            <p>
+                                Companies House posts it to your registered office when the company is set up.
+                                If you have lost it, you can ask Companies House for a reminder; it comes by post
+                                and can take up to 10 working days.
+                            </p>
+                        </details>
+                    </article>
+
+                    <article class="cf-card">
+                        <h3 class="cf-h3">A personal code for each director</h3>
+                        <p class="cf-card-text">
+                            Every director verifies their identity with Companies House and gets an
+                            11-character personal code.
+                        </p>
+                        <details class="cf-disclosure">
+                            <summary>How do directors get one?</summary>
+                            <p>
+                                Directors verify for free with GOV.UK One Login, or through an Authorised
+                                Corporate Service Provider. If a code is missing or wrong, Companies House
+                                rejects the statement.
+                            </p>
+                        </details>
+                    </article>
+
+                    <article class="cf-card">
+                        <h3 class="cf-h3">An email address for the company</h3>
+                        <p class="cf-card-text">
+                            Companies House needs an address it can use to reach the company. It is not shown
+                            on the public register.
+                        </p>
+                        <details class="cf-disclosure">
+                            <summary>Which address should I use?</summary>
+                            <p>
+                                One that someone actually monitors. Emails about the company must come to its
+                                attention, and Companies House can follow up on them.
+                            </p>
+                        </details>
+                    </article>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─────────────── How it works ─────────────── -->
+        <section id="how" class="py-14">
+            <div class="mx-auto max-w-6xl px-5">
+                <h2 class="cf-h2">How it works</h2>
+                <ol class="mt-8 grid gap-5 md:grid-cols-4">
+                    <li class="cf-step">
+                        <span class="cf-step-n">1</span>
+                        <h3 class="cf-h3">Find your company</h3>
+                        <p class="cf-card-text">Search by name or number. We show what the register holds.</p>
+                    </li>
+                    <li class="cf-step">
+                        <span class="cf-step-n">2</span>
+                        <h3 class="cf-h3">Answer four questions</h3>
+                        <p class="cf-card-text">
+                            Check the details, add the directors’ codes, give an email address, confirm the
+                            declarations.
+                        </p>
+                    </li>
+                    <li class="cf-step">
+                        <span class="cf-step-n">3</span>
+                        <h3 class="cf-h3">Pay £75</h3>
+                        <p class="cf-card-text">One payment, card, on Stripe’s own page.</p>
+                    </li>
+                    <li class="cf-step">
+                        <span class="cf-step-n">4</span>
+                        <h3 class="cf-h3">Submit</h3>
+                        <p class="cf-card-text">
+                            Enter the authentication code and we send the statement to Companies House.
+                        </p>
+                    </li>
+                </ol>
+            </div>
+        </section>
+
+        <!-- ─────────────── Pricing ─────────────── -->
+        <section id="pricing" class="border-t border-slate-200 bg-slate-50 py-14">
+            <div class="mx-auto max-w-6xl px-5">
+                <h2 class="cf-h2">What it costs</h2>
+                <p class="cf-lead">
+                    £75 in total: the £50 Companies House filing fee plus our £25 service fee. You pay once,
+                    when you file. No subscription.
+                </p>
+
+                <div class="mt-8 grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+                    <div class="cf-card">
+                        <table class="cf-price-table">
+                            <caption class="sr-only">Price breakdown</caption>
+                            <tbody>
+                                <tr>
+                                    <th scope="row">Companies House confirmation statement fee</th>
+                                    <td>£50</td>
+                                </tr>
+                                <tr>
+                                    <th scope="row">Our service fee</th>
+                                    <td>£25</td>
+                                </tr>
+                                <tr class="cf-price-total">
+                                    <th scope="row">Total</th>
+                                    <td>£75</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <p class="cf-hint mt-3">
+                            <!--if:vat.registered-->Our service fee includes VAT. The Companies House fee is not
+                            subject to VAT.<!--endif:vat.registered--><!--ifnot:vat.registered-->No VAT is
+                            charged.<!--endif:vat.registered-->
+                        </p>
+                    </div>
+
+                    <div class="cf-card">
+                        <h3 class="cf-h3">Included</h3>
+                        <ul class="cf-list">
+                            <li>Checking your company against the public register</li>
+                            <li>Collecting the directors’ personal codes and the registered email address</li>
+                            <li>Submitting the statement and telling you the outcome</li>
+                            <li>Correcting and resubmitting at no extra charge if Companies House rejects it</li>
+                        </ul>
+                        <h3 class="cf-h3 mt-5">Not included</h3>
+                        <ul class="cf-list">
+                            <li>
+                                Changes to SIC codes, share capital, shareholders or PSCs. This service files
+                                statements where nothing has changed.
+                            </li>
+                            <li>Verifying anyone’s identity for them, or obtaining a personal code.</li>
+                        </ul>
+                        <p class="mt-4">
+                            <a href="/terms" class="text-sm text-blue-600 hover:underline">Read the full terms</a>
+                        </p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ─────────────── Your options, honestly ─────────────── -->
+        <section id="options" class="py-14">
+            <div class="mx-auto max-w-6xl px-5">
+                <h2 class="cf-h2">Your options, honestly</h2>
+                <p class="cf-lead">You can file this yourself. Here is how the routes compare.</p>
+
+                <div class="mt-8 overflow-x-auto">
+                    <table class="cf-compare">
+                        <caption class="sr-only">Comparison of filing routes</caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">What you get</th>
+                                <th scope="col">File it yourself at Companies House</th>
+                                <th scope="col" class="cf-compare-us">companyfiling.online</th>
+                                <th scope="col">Typical agents and accountants</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <th scope="row">Total cost</th>
+                                <td>£50</td>
+                                <td class="cf-compare-us">£75</td>
+                                <td>About £76–£100 or more</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Checks the public register for you</th>
+                                <td>No</td>
+                                <td class="cf-compare-us">Yes</td>
+                                <td>Usually</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Helps with personal codes and the registered email</th>
+                                <td>Guidance only</td>
+                                <td class="cf-compare-us">Yes, step by step</td>
+                                <td>Usually</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Reminders before the next deadline</th>
+                                <td>You diarise it</td>
+                                <td class="cf-compare-us">
+                                    <!--if:capabilities.reminders-->Yes<!--endif:capabilities.reminders-->
+                                    <!--ifnot:capabilities.reminders-->Coming later<!--endif:capabilities.reminders-->
+                                </td>
+                                <td>Sometimes</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">A person you can email</th>
+                                <td>Companies House enquiries</td>
+                                <td class="cf-compare-us">
+                                    <!--if:supportEmail-->Yes<!--endif:supportEmail-->
+                                    <!--ifnot:supportEmail-->Yes, once our help address is published<!--endif:supportEmail-->
+                                </td>
+                                <td>Yes</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p class="cf-hint mt-3">Prices checked December 2026. No competitor is named here.</p>
+            </div>
+        </section>
+
+        <!-- ─────────────── Security and privacy ─────────────── -->
+        <section id="security" class="border-t border-slate-200 bg-slate-50 py-14">
+            <div class="mx-auto max-w-6xl px-5">
+                <h2 class="cf-h2">Security and privacy</h2>
+                <ul class="mt-6 grid gap-4 md:grid-cols-2">
+                    <li class="cf-card">
+                        <h3 class="cf-h3">Payments by Stripe</h3>
+                        <p class="cf-card-text">
+                            We never see your card number. Stripe takes the payment on its own page and tells us
+                            only whether it succeeded.
+                        </p>
+                    </li>
+                    <li class="cf-card">
+                        <h3 class="cf-h3">Your authentication code is used once</h3>
+                        <p class="cf-card-text">
+                            We use it to submit this statement. We do not store it.
+                        </p>
+                    </li>
+                    <li class="cf-card">
+                        <h3 class="cf-h3">Personal codes are not kept</h3>
+                        <p class="cf-card-text">
+                            Directors’ personal codes are used to build the filing and are not stored
+                            afterwards.
+                        </p>
+                    </li>
+                    <li class="cf-card">
+                        <h3 class="cf-h3">Your data</h3>
+                        <p class="cf-card-text">
+                            <!--if:dataLocation-->Data is held in {{fact:dataLocation}}. <!--endif:dataLocation-->
+                            Read the <a href="/privacy" class="text-blue-600 hover:underline">privacy policy</a>
+                            for what we hold, why, and for how long.
+                        </p>
+                    </li>
+                </ul>
+            </div>
+        </section>
+
+        <!-- ─────────────── Calculator ─────────────── -->
+        <section id="calculator" class="py-14">
+            <div class="mx-auto max-w-3xl px-5">
+                <h2 class="cf-h2">Filing for more than one company?</h2>
+                <p class="cf-lead">
+                    Compare the cost, without any “value of your time” arithmetic.
+                </p>
+
+                <form id="cost-check" class="cf-card mt-6">
+                    <div class="grid gap-4 sm:grid-cols-2">
+                        <div class="cf-field">
+                            <label for="company-count" class="cf-label">How many companies?</label>
+                            <input id="company-count" class="cf-input" type="number" min="1" max="500" step="1" value="1" />
+                        </div>
+                        <div class="cf-field">
+                            <label for="current-fee" class="cf-label">What do you pay per company today?</label>
+                            <div class="cf-input-prefix">
+                                <span aria-hidden="true">£</span>
+                                <input id="current-fee" type="number" min="0" max="2000" step="1" value="75" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <table class="cf-price-table mt-5">
+                        <caption class="sr-only">Cost comparison for your companies</caption>
+                        <tbody>
+                            <tr>
+                                <th scope="row">Your current fee</th>
+                                <td id="cost-current">£75</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">companyfiling.online, £75 each</th>
+                                <td id="cost-us">£75</td>
+                            </tr>
+                            <tr>
+                                <th scope="row">Filing directly with Companies House, £50 each</th>
+                                <td id="cost-direct">£50</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                    <p class="cf-hint mt-3">
+                        Total for all of your companies, for one year’s statements. Filing directly means doing
+                        the work yourself.
+                    </p>
+                </form>
+            </div>
+        </section>
+
+        <!-- ─────────────── About ─────────────── -->
+        <section id="about" class="border-t border-slate-200 bg-slate-50 py-14">
+            <div class="mx-auto max-w-3xl px-5">
+                <h2 class="cf-h2">Who runs this</h2>
+                <p class="cf-lead">
+                    {{fact:tradingName}} is run by {{fact:legalName}}.
+                    <!--if:placeOfRegistration-->The company is registered in {{fact:placeOfRegistration}}<!--if:companyNumber-->, company number {{fact:companyNumber}}<!--endif:companyNumber-->. <!--endif:placeOfRegistration-->
+                </p>
+                <p class="mt-4 text-slate-700">
+                    We are a small UK operation. We file confirmation statements, and nothing else: no company
+                    formations, no accountancy, no advice.
+                </p>
+                <ul class="mt-5 space-y-2 text-sm text-slate-700">
+                    <li>
+                        Contact:
+                        <!--if:supportEmail--><a href="mailto:{{fact:supportEmail}}" class="text-blue-600 hover:underline">{{fact:supportEmail}}</a><!--endif:supportEmail-->
+                        <!--ifnot:supportEmail-->[OWNER: support email address]<!--endif:supportEmail-->
+                    </li>
+                    <!--if:supportHours--><li>Hours: {{fact:supportHours}}</li><!--endif:supportHours-->
+                    <!--if:responseTime--><li>We aim to reply {{fact:responseTime}}.</li><!--endif:responseTime-->
+                    <!--if:acsp.registered--><li>We are an Authorised Corporate Service Provider.</li><!--endif:acsp.registered-->
+                </ul>
+                <p class="mt-5 text-sm">
+                    Something wrong? <a href="/complaints" class="text-blue-600 hover:underline">Complain</a>
+                    or read the <a href="/accessibility" class="text-blue-600 hover:underline">accessibility statement</a>.
+                </p>
+            </div>
+        </section>
+
+        <!-- ─────────────── FAQ ─────────────── -->
+        <section id="faq" class="py-14">
+            <div class="mx-auto max-w-3xl px-5">
+                <h2 class="cf-h2">Questions people ask</h2>
+                <div class="mt-6">
+                    <!--faq-->
+                </div>
+            </div>
+        </section>
+
+        <!-- ─────────────── Closing call to action ─────────────── -->
+        <section id="get-started" class="border-t border-slate-200 bg-slate-900 py-12 text-white">
+            <div class="mx-auto flex max-w-3xl flex-col items-start gap-4 px-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                    <h2 class="text-2xl font-bold">Ready when you are</h2>
+                    <p class="mt-1 text-sm text-slate-300">
+                        £75 in total, including the £50 Companies House fee. No subscription.
+                    </p>
+                </div>
+                <a href="#company-search" class="cf-btn cf-btn-primary">Find your company</a>
+            </div>
+        </section>
+    </main>
+
+    <!--footer-->
+</body>
+</html>

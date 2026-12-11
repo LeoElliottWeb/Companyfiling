@@ -11,8 +11,7 @@
     {
       "source": "/privacy",
       "destination": "/legal/privacy.html"
-    },
-    {
+    },    {
       "source": "/privacy.html",
       "destination": "/legal/privacy.html"
     },
@@ -31,6 +30,14 @@
     {
       "source": "/accessibility",
       "destination": "/legal/accessibility.html"
+    },
+    {
+      "source": "/info",
+      "destination": "/info/index.html"
+    },
+    {
+      "source": "/info/",
+      "destination": "/info/index.html"
     },
     {
       "source": "/(.*)",

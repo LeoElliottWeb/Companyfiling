@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import businessFacts from './vite-plugins/business-facts.js';
 
 export default defineConfig(({ mode }) => {
@@ -10,13 +11,14 @@ export default defineConfig(({ mode }) => {
     const chApiKey = env.COMPANIES_HOUSE_API_KEY;
 
     return {
-        plugins: [react(), businessFacts()],
+        plugins: [react(), tailwindcss(), businessFacts()],
         build: {
             rollupOptions: {
                 // The legal pages are real pages, not part of the single-page app: they
                 // load without JavaScript and are linked from every footer.
                 input: {
                     main: resolve(process.cwd(), 'index.html'),
+                    info: resolve(process.cwd(), 'info/index.html'),
                     privacy: resolve(process.cwd(), 'legal/privacy.html'),
                     terms: resolve(process.cwd(), 'legal/terms.html'),
                     complaints: resolve(process.cwd(), 'legal/complaints.html'),

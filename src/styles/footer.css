@@ -1,0 +1,42 @@
+/* The shared footer, used by the landing page and the legal pages.
+   Imported by info/styles.css and legal/styles.css so both render it identically. */
+
+.cf-footer {
+    border-top: 1px solid #e2e8f0;
+    background: #f8fafc;
+    margin-top: 48px;
+}
+
+.cf-footer-inner {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 24px 20px 40px;
+    font-size: 13px;
+    color: #475569;
+    line-height: 1.7;
+}
+
+.cf-footer-line {
+    margin: 0 0 8px;
+    overflow-wrap: anywhere;
+}
+
+.cf-footer-notgov {
+    max-width: 62ch;
+}
+
+.cf-footer-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin: 12px 0 0;
+}
+
+.cf-footer-nav a {
+    color: #2563eb;
+    text-decoration: none;
+}
+
+.cf-footer-nav a:hover {
+    text-decoration: underline;
+}

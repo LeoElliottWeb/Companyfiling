@@ -1423,13 +1423,11 @@ export default function ClientApp() {
 function PortalStyles() {
     return (
         <style>{`
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
             .cf-portal-root {
                 min-height: 100vh;
                 background-color: #f8fafc;
                 color: #0f172a;
-                font-family: 'Inter', system-ui, -apple-system, sans-serif;
+                font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
                 -webkit-font-smoothing: antialiased;
             }
 

@@ -5,12 +5,16 @@
 //   <!--if:path-->…<!--endif:path-->    -> kept only when the fact is truthy
 //   <!--ifnot:path-->…<!--endif:path--> -> kept only when the fact is known AND falsy
 //   <!--footer-->                       -> the shared footer
+//   <!--faq-->                          -> the FAQ list, from src/content/faq.js
+//   <!--jsonld-->                       -> Organization + FAQPage structured data
 //
 // A `null` fact satisfies neither conditional on purpose: a page must never claim
 // "no VAT is charged" merely because the owner has not answered yet.
 
 import { fact, isKnown } from '../src/content/business.js';
+import { faqItems } from '../src/content/faq.js';
 import { renderFooterHtml } from '../src/content/footer.js';
+import { renderJsonLd } from '../src/content/structuredData.js';
 import { escapeHtml } from '../src/lib/html.js';
 
 const FACT_PATTERN = /\{\{fact:([a-zA-Z0-9_.]+)\}\}/g;
@@ -23,6 +27,8 @@ const DEV_REWRITES = {
     '/complaints': '/legal/complaints.html',
     '/cookies': '/legal/cookies.html',
     '/accessibility': '/legal/accessibility.html',
+    '/info': '/info/index.html',
+    '/info/': '/info/index.html',
 };
 
 function isTruthy(path) {
@@ -55,8 +61,23 @@ export function transformHtml(html, { footer = true } = {}) {
     });
 
     if (footer) out = out.replaceAll('<!--footer-->', renderFooterHtml());
+    if (out.includes('<!--faq-->')) out = out.replace('<!--faq-->', renderFaqHtml());
+    if (out.includes('<!--jsonld-->')) out = out.replace('<!--jsonld-->', renderJsonLd());
 
     return out;
+}
+
+/** The FAQ as `<details>` elements, first one open. */
+function renderFaqHtml() {
+    return faqItems()
+        .map(
+            (item, index) =>
+                `<details class="cf-faq"${index === 0 ? ' open' : ''}>` +
+                `<summary class="cf-faq-q">${escapeHtml(item.q)}</summary>` +
+                `<p class="cf-faq-a">${escapeHtml(item.a)}</p>` +
+                `</details>`
+        )
+        .join('\n');
 }
 
 export default function businessFacts() {

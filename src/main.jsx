@@ -1,5 +1,6 @@
 ﻿import React from 'react';
 import ReactDOM from 'react-dom/client';
+import './styles/fonts.css';
 import App from './App.jsx';
 import ClientApp from './ClientApp.jsx';
 import EmailScraper from './EmailScraper.jsx';
