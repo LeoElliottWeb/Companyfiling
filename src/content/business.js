@@ -25,6 +25,10 @@ export const BUSINESS = {
         veriffIdv: false, // Veriff UI stays hidden unless true AND acsp.registered
         showCorpTaxEstimate: false,
         requiresDirectorDob: false, // set by owner only if the filing backend needs it
+        // Set true only when a statement can actually reach Companies House. The
+        // deployed filing function still runs in gateway test mode and its credentials
+        // are rejected (docs/PHASE2_ANSWERS.md), so we do not take payment yet.
+        filingEnabled: false,
     },
     factsLastReviewed: '2026-12-11',
 };

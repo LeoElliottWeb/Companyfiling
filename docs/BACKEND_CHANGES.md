@@ -135,6 +135,10 @@ works only if the function is served; use `vercel dev` for the API locally).
 | `/api/portal?action=price` | The price, split into statutory and service fee | public |
 | `/api/portal?action=claim` | Link the signed-in email to a company | Bearer token |
 | `/api/portal?action=profile` | Register data + this site's filing rows | Bearer token |
+| `/api/portal?action=checkout` | Creates the order and the Stripe Checkout Session | Bearer token |
+| `/api/portal?action=file` | Re-validates every answer and submits the statement | Bearer token |
+| `/api/admin-rest` | Admin PostgREST proxy (allowlisted tables) | Bearer token in `ADMIN_EMAILS` |
+| `/api/stripe-webhook` | The only thing that can mark an order paid | Stripe signature |
 | `/api/start-filing` | Unchanged response shape; hardened (email check, 5 req/min/IP, no anon-key fallback) | public |
 
 The Companies House key is only read on the server (`api/_lib/ch.js`) and in the Vite dev
@@ -170,6 +174,7 @@ Server (Vercel → Project → Settings → Environment Variables):
 | `STRIPE_SECRET_KEY` | `api/_lib/stripe.js` (checkout sessions) |
 | `STRIPE_WEBHOOK_SECRET` | `api/stripe-webhook.js` (signature verification) |
 | `SITE_URL` | optional: the public origin used in Checkout return URLs. Defaults to the request origin, then `https://www.companyfiling.online` |
+| `ADMIN_EMAILS` | comma-separated accounts allowed into `/admin` and `/api/admin-rest` |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `ADMIN_EMAIL` | `api/company-inquiry.js` |
 
 Build-time, public (these end up in the bundle and that is fine — they are publishable):
@@ -199,3 +204,55 @@ or writes `transactions` any more.
 
 **Do not enable RLS on `director_verifications` until Phase 2 is deployed.** `cs01_orders`
 is already locked down by its own migration.
+
+---
+
+## 7. `file-confirmation-statement` must change before any filing can succeed
+
+Measured on 11 December 2026 — see `docs/PHASE2_ANSWERS.md` for the probes.
+
+What the deployed function does today:
+
+- builds a GovTalk `ConfirmationStatement` envelope with `<GatewayTest>1</GatewayTest>`, i.e.
+  a **gateway test** message;
+- requires only `company_number` and `statement_date`;
+- **ignores** `authentication_code`, `directors[].personal_code`,
+  `registered_email_address`, `lawful_purpose_statement` and `directors[].date_of_birth`;
+- is rejected by the gateway with `Number 502 / Authorisation Failure` for presenter
+  `00072653000`, so no submission succeeds, not even in test mode.
+
+What it has to do:
+
+1. **Authenticate properly.** The presenter ID and CHMD5 credentials must be valid for the
+   XML gateway. Nothing else matters until a test submission comes back without a 502.
+2. **Send the company authentication code.** The gateway will not authorise a filing
+   without it. It arrives as `authentication_code` (6 alphanumeric characters) and must
+   **not** be logged or stored.
+3. **Send identity-verification details per director.** For each entry in `directors[]`:
+   - `personal_code` (11 characters) when the customer supplied one, or
+   - `personal_code_already_provided: true` when they confirmed it was already given.
+   A missing code for a director whose verification is outstanding makes Companies House
+   reject the statement.
+4. **Choose the right route.** Use the **Standard** CS01 schema only when verification
+   details are being supplied for every director that needs them; otherwise use the
+   **Transitional** route. Companies House's software guidance forbids the Standard route
+   while anything is still outstanding.
+5. **Send `registered_email_address`** (not published on the register) and
+   `lawful_purpose_statement: true`.
+6. **Return a clear outcome.** The portal treats a response as accepted only when it says
+   `accepted: true` (or `status: 'accepted'`); anything else is stored as a rejection and
+   shown with a friendly reason. Include `filing_reference` and `mode` (`'live'` or
+   `'test'`) so the portal can show the test-mode banner and never claim acceptance for a
+   test run.
+7. **Idempotency.** `order_id` is included; a repeated call for the same order must not
+   submit twice.
+
+Until that work is done, `BUSINESS.capabilities.filingEnabled` stays `false`. While it is
+false:
+
+- `?action=checkout` returns 503 `filing_unavailable` and **no money is taken**;
+- `?action=file` runs every check and then returns 503 `filing_not_enabled`, logging the
+  payload with the codes redacted.
+
+Set `filingEnabled: true` in `src/content/business.js` only after a test-mode filing has
+been accepted end to end.

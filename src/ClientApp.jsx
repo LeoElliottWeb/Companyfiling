@@ -9,6 +9,7 @@ import {
     supabaseUrl,
 } from './lib/supabaseClient.js';
 import SignIn from './client/SignIn.jsx';
+import Cs01Flow from './client/cs01/Cs01Flow.jsx';
 
 // Public register data comes through our own proxy, which holds the Companies House
 // key on the server. Nothing in this file may contain a secret.
@@ -17,11 +18,11 @@ const CH_API_BASE = '/api/ch';
 // The portal's data endpoint. Every action except `price` needs an access token.
 const PORTAL_API = '/api/portal';
 
-// Edge Functions that still run inside Supabase. Phase 2 moves the filing call behind
-// /api/portal?action=file; until then their contracts must not change.
+// The Veriff SDK is still called from the browser, but its UI stays hidden unless the
+// owner enables it (see BUSINESS.capabilities.veriffIdv). Filing goes through
+// /api/portal?action=file, which holds the Codes and calls the function server-side.
 const edgeFunction = (name) => `${supabaseUrl}/functions/v1/${name}`;
 const VERIFF_SESSION_URL = import.meta.env.VITE_VERIFF_SESSION_URL || edgeFunction('create-veriff-session');
-const FILE_CS01_URL = import.meta.env.VITE_FILE_CS01_URL || edgeFunction('file-confirmation-statement');
 
 // Read company_number, email, and payment return status from URL query parameters
 function getUrlParams() {
@@ -111,6 +112,7 @@ export default function ClientApp() {
     const [companyRecord, setCompanyRecord] = useState(null);
     const [chProfile, setChProfile] = useState(null);
     const [directors, setDirectors] = useState([]);
+    const [pscs, setPscs] = useState([]);
     const [filingHistory, setFilingHistory] = useState([]);
     const [orders, setOrders] = useState([]);
     const [serviceFee, setServiceFee] = useState(null);
@@ -144,16 +146,7 @@ export default function ClientApp() {
     const [veriffMessage, setVeriffMessage] = useState(null);
     const veriffFrameRef = useRef(null);
 
-    // Confirmation statement preparation & Companies House auto-filing state
-    const [cs01Confirmed, setCs01Confirmed] = useState(false);
-    const [cs01FilingLoading, setCs01FilingLoading] = useState(false);
-    const [cs01FilingMessage, setCs01FilingMessage] = useState(null);
-
-    // Filing approval & Stripe payment state.
-    // Nothing here is seeded from the URL. The return trip can only start a poll; a
-    // payment counts when an order says so, never when a query string says so.
-    const [showFilingSteps, setShowFilingSteps] = useState(false);
-    const [paymentLoading, setPaymentLoading] = useState(false);
+    // Stripe return state. The task list and every answer live in src/client/cs01.
     const [paymentMessage, setPaymentMessage] = useState(null);
     const [paymentReturn, setPaymentReturn] = useState(() => getUrlParams().paymentStatus);
 
@@ -199,17 +192,9 @@ export default function ClientApp() {
     // Filing workflow statuses
     const latestFiling = filingHistory[0] || null;
     const latestFilingStatus = (latestFiling?.status || '').toLowerCase();
-    const alreadyApproved = filingHistory.some(
-        (item) => (item.status || '').toLowerCase() === 'approved'
-    );
     // Payment is proven by an order row from the server, and by nothing else.
-    const currentOrder = pickCurrentOrder(orders, chProfile);
-    const isPaid = currentOrder?.payment_status === 'paid';
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
-    const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
-    const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
-    const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
     // Clean up any open Veriff frame on unmount
     useEffect(() => {
@@ -321,6 +306,7 @@ export default function ClientApp() {
                 }))
             );
             setFilingHistory(Array.isArray(data.filings) ? data.filings : []);
+            setPscs(Array.isArray(data.pscs) ? data.pscs : []);
             setOrders(Array.isArray(data.orders) ? data.orders : []);
             setServiceFee(data.price?.total ?? null);
             setCompanyRecord(
@@ -612,117 +598,6 @@ export default function ClientApp() {
                 type: 'error',
                 text: err.message || 'Could not start Veriff verification. Please try again.',
             });
-        }
-    };
-
-    // ─── Step 3 & 4: Approve CS01 Preparation & Automatically File with Companies House ───
-    const handleFileConfirmationStatement = async (e) => {
-        e.preventDefault();
-        if (!displayCompanyNumber) return;
-
-        setCs01FilingMessage(null);
-
-        if (!cs01Confirmed) {
-            setCs01FilingMessage({
-                type: 'error',
-                text: 'Please tick the confirmation box to approve the details before filing.',
-            });
-            return;
-        }
-
-        setCs01FilingLoading(true);
-
-        try {
-            const statementDate =
-                chProfile?.confirmation_statement?.next_made_up_to ||
-                nextStatementDue ||
-                new Date().toISOString().split('T')[0];
-
-            const res = await fetch(FILE_CS01_URL, {
-                method: 'POST',
-                headers: supabaseHeaders,
-                body: JSON.stringify({
-                    company_number: displayCompanyNumber,
-                    company_name: displayCompanyName,
-                    statement_date: statementDate,
-                    email: companyRecord?.email || clientSession?.email || '',
-                    registered_office_address: chProfile?.registered_office_address || null,
-                    sic_codes: chProfile?.sic_codes || [],
-                    directors: directors.map((d) => ({
-                        name: d.name,
-                        role: d.role,
-                        verification_status: veriffStatus[d.name] || 'idle',
-                    })),
-                    amount_paid: displayFee,
-                }),
-            });
-
-            const data = await res.json().catch(() => ({}));
-
-            if (!res.ok) {
-                throw new Error(data?.error || `Companies House filing failed (${res.status}).`);
-            }
-
-            setCs01FilingMessage({
-                type: 'success',
-                text: `Confirmation statement filed with Companies House! Reference: ${data.filing_reference || 'Recorded'}${data.mode === 'test' ? ' (Test Mode)' : ''}.`,
-            });
-
-            await loadClientData(displayCompanyNumber);
-        } catch (err) {
-            console.error('[CS01 Filing Error]', err);
-            setCs01FilingMessage({
-                type: 'error',
-                text: err.message || 'Could not submit confirmation statement to Companies House.',
-            });
-        } finally {
-            setCs01FilingLoading(false);
-        }
-    };
-
-    // ─── Step 1: start Stripe Checkout ───
-    // The request names the company and nothing else. The server reads the price, keeps
-    // the order, and returns the Checkout URL; this page never sees or sends an amount.
-    const handleStripePayment = async () => {
-        if (!displayCompanyNumber) return;
-
-        setPaymentLoading(true);
-        setPaymentMessage(null);
-
-        try {
-            const token = await getAccessToken();
-            if (!token) {
-                throw new Error('Your session has expired. Please sign in again.');
-            }
-
-            const res = await fetch(`${PORTAL_API}?action=checkout`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ company_number: displayCompanyNumber }),
-            });
-            const data = await res.json().catch(() => ({}));
-
-            if (!res.ok) {
-                throw new Error(
-                    data?.error?.message || 'We could not start the payment. Please try again.'
-                );
-            }
-            if (!data?.url) {
-                throw new Error('We could not open the payment page. Please try again.');
-            }
-
-            window.location.href = data.url;
-        } catch (err) {
-            console.error('[Stripe Checkout Error]', err);
-            setPaymentMessage({
-                type: 'error',
-                text: err.message || 'We could not start the payment. Please try again.',
-            });
-        } finally {
-            setPaymentLoading(false);
         }
     };
 
@@ -1086,7 +961,6 @@ export default function ClientApp() {
                             <button
                                 type="button"
                                 onClick={() => {
-                                    setShowFilingSteps(true);
                                     setView('preparation');
                                 }}
                                 className="cf-btn cf-btn-emerald"
@@ -1188,7 +1062,6 @@ export default function ClientApp() {
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setShowFilingSteps(true);
                                             setView('preparation');
                                         }}
                                         className="cf-btn cf-btn-emerald"
@@ -1313,168 +1186,20 @@ export default function ClientApp() {
                 {/* ============================================================= */}
                 {/* VIEW 2: CS01 PREPARATION & 4-STEP FILING WORKFLOW             */}
                 {/* ============================================================= */}
+                {/* ============================================================= */}
+                {/* VIEW 2: CS01 FILING FLOW (task list, checks, pay, submit)     */}
+                {/* ============================================================= */}
                 {view === 'preparation' && (
-                    <div className="cf-content-stack">
-                        {cs01FilingMessage && (
-                            <div className={`cf-banner ${cs01FilingMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
-                                {cs01FilingMessage.text}
-                            </div>
-                        )}
-
-                        {/* Step 1: Payment */}
-                        <div className="cf-card">
-                            <div className="cf-step-header">
-                                <div className="cf-step-title-group">
-                                    <span className={`cf-step-badge ${isPaid ? 'done' : ''}`}>1</span>
-                                    <div>
-                                        <h3 className="cf-card-title">Filing Fee Payment (£{displayFee})</h3>
-                                        <p className="cf-card-desc">
-                                            Includes the mandatory £50 Companies House statutory fee + £{Math.max(0, displayFee - 50)} filing &amp; automated reminder service.
-                                        </p>
-                                    </div>
-                                </div>
-                                <div>
-                                    {isPaid ? (
-                                        <span className="cf-status-chip cf-status-green">✓ Paid (£{displayFee})</span>
-                                    ) : (
-                                        <button
-                                            type="button"
-                                            onClick={handleStripePayment}
-                                            disabled={paymentLoading}
-                                            className="cf-btn cf-btn-emerald"
-                                        >
-                                            {paymentLoading ? 'Redirecting to Stripe…' : `Pay £${displayFee} Securely →`}
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Step 2: Director Identity Verification (Veriff) */}
-                        <div className="cf-card">
-                            <div className="cf-step-header">
-                                <div className="cf-step-title-group">
-                                    <span className={`cf-step-badge ${anyVeriffVerified ? 'done' : ''}`}>2</span>
-                                    <div>
-                                        <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
-                                        <p className="cf-card-desc">
-                                            Complete quick UK Companies House ECCTA identity verification directly in-browser.
-                                        </p>
-                                    </div>
-                                </div>
-                                <div>
-                                    {anyVeriffVerified ? (
-                                        <span className="cf-status-chip cf-status-green">✓ Identity Verified</span>
-                                    ) : anyVeriffSubmitted ? (
-                                        <span className="cf-status-chip cf-status-blue">Submitted (Awaiting Review)</span>
-                                    ) : (
-                                        <span className="cf-status-chip cf-status-neutral">Pending</span>
-                                    )}
-                                </div>
-                            </div>
-
-                            {directors.length > 0 && (
-                                <div className="cf-veriff-list">
-                                    {directors.map((dir) => {
-                                        const st = veriffStatus[dir.name] || 'idle';
-                                        return (
-                                            <div key={dir.name} className="cf-veriff-row">
-                                                <div>
-                                                    <div className="cf-veriff-name">{dir.name}</div>
-                                                    <div className="cf-veriff-sub">
-                                                        {dir.role} • Appointed {formatDate(dir.appointed_on)}
-                                                    </div>
-                                                </div>
-                                                <div className="cf-veriff-actions">
-                                                    {st === 'verified' ? (
-                                                        <span className="cf-status-chip cf-status-green">✓ Verified</span>
-                                                    ) : st === 'submitted' ? (
-                                                        <span className="cf-status-chip cf-status-blue">Submitted</span>
-                                                    ) : (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleStartVeriffVerification(dir)}
-                                                            disabled={st === 'loading' || st === 'in_progress'}
-                                                            className="cf-btn cf-btn-blue-soft"
-                                                        >
-                                                            {st === 'loading'
-                                                                ? 'Launching Veriff…'
-                                                                : st === 'in_progress'
-                                                                    ? 'Verification Open…'
-                                                                    : 'Verify Identity →'}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                        </div>
-
-                        {/* Step 3 & 4: Pre-Filled CS01 Review & Direct Companies House Submission */}
-                        <form onSubmit={handleFileConfirmationStatement} className="cf-card">
-                            <div className="cf-step-header">
-                                <div className="cf-step-title-group">
-                                    <span className={`cf-step-badge ${isFiled ? 'done' : ''}`}>3</span>
-                                    <div>
-                                        <h3 className="cf-card-title">Review Pre-Filled CS01 &amp; File with Companies House</h3>
-                                        <p className="cf-card-desc">
-                                            Confirm that your company’s public register details below are accurate as of{' '}
-                                            <strong>{formatDate(nextStatementMadeUpTo)}</strong>.
-                                        </p>
-                                    </div>
-                                </div>
-                                {isFiled && <span className="cf-status-chip cf-status-green">✓ Filed</span>}
-                            </div>
-
-                            <div className="cf-review-grid">
-                                <div className="cf-review-item">
-                                    <span className="cf-meta-label">Company Name &amp; Number</span>
-                                    <p>{displayCompanyName} ({displayCompanyNumber})</p>
-                                </div>
-                                <div className="cf-review-item">
-                                    <span className="cf-meta-label">Statement Made-Up Date</span>
-                                    <p>{formatDate(nextStatementMadeUpTo)}</p>
-                                </div>
-                                <div className="cf-review-item">
-                                    <span className="cf-meta-label">Registered Office Address</span>
-                                    <p>{formatAddress(chProfile?.registered_office_address)}</p>
-                                </div>
-                                <div className="cf-review-item">
-                                    <span className="cf-meta-label">SIC Codes</span>
-                                    <p>{(chProfile?.sic_codes || []).join(', ') || 'On file with Companies House'}</p>
-                                </div>
-                            </div>
-
-                            <label className="cf-checkbox-box">
-                                <input
-                                    type="checkbox"
-                                    checked={cs01Confirmed}
-                                    onChange={(e) => setCs01Confirmed(e.target.checked)}
-                                    disabled={isFiled}
-                                />
-                                <span>
-                                    I confirm that all information required to be delivered by the company pursuant to section 853A of the Companies Act 2006 for the confirmation period ending{' '}
-                                    <strong>{formatDate(nextStatementMadeUpTo)}</strong> has been delivered or is being delivered with this statement.
-                                </span>
-                            </label>
-
-                            <div className="cf-submit-bar">
-                                <button
-                                    type="submit"
-                                    disabled={cs01FilingLoading || isFiled}
-                                    className="cf-btn cf-btn-emerald"
-                                >
-                                    {isFiled
-                                        ? '✓ Confirmation Statement Submitted'
-                                        : cs01FilingLoading
-                                            ? 'Submitting to Companies House…'
-                                            : 'Approve & Submit CS01 to Companies House →'}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
+                    <Cs01Flow
+                        companyNumber={displayCompanyNumber}
+                        company={chProfile}
+                        directors={directors}
+                        pscs={pscs}
+                        orders={orders}
+                        price={displayFee}
+                        eligibility={eligibility}
+                        onRefresh={() => loadClientData(displayCompanyNumber)}
+                    />
                 )}
 
                 {/* ============================================================= */}
@@ -2081,6 +1806,90 @@ function PortalStyles() {
                 border-color: #bfdbfe;
                 color: #1e40af;
             }
+
+            /* ── Filing flow (src/client/cs01) ── */
+            .cf-task-list {
+                list-style: none;
+                margin: 0 0 20px;
+                padding: 0;
+                border: 1px solid #e2e8f0;
+                border-radius: 12px;
+                overflow: hidden;
+                background: #fff;
+            }
+
+            .cf-task-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 16px;
+                padding: 14px 18px;
+                border-bottom: 1px solid #e2e8f0;
+                flex-wrap: wrap;
+            }
+
+            .cf-task-row:last-child { border-bottom: none; }
+            .cf-task-row.is-active { background: #f8fafc; }
+
+            .cf-task-main { display: flex; align-items: flex-start; gap: 12px; }
+
+            .cf-task-number {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 26px;
+                height: 26px;
+                flex: 0 0 26px;
+                border-radius: 999px;
+                background: #e2e8f0;
+                color: #334155;
+                font-size: 13px;
+                font-weight: 700;
+            }
+
+            .cf-task-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: #0f172a; }
+
+            .cf-status-slate { background: #f1f5f9; color: #475569; }
+            .cf-status-amber { background: #fffbeb; color: #92400e; }
+
+            .cf-fieldset {
+                border: none;
+                margin: 0 0 18px;
+                padding: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+            }
+
+            .cf-legend { font-size: 15px; font-weight: 600; color: #0f172a; margin-bottom: 8px; }
+
+            .cf-radio, .cf-checkbox {
+                display: flex;
+                align-items: flex-start;
+                gap: 10px;
+                font-size: 14px;
+                line-height: 1.6;
+                color: #1e293b;
+                cursor: pointer;
+            }
+
+            .cf-radio input, .cf-checkbox input { margin-top: 3px; flex: 0 0 auto; }
+
+            .cf-field-error { margin: 6px 0 0; font-size: 13px; color: #b91c1c; }
+
+            .cf-subheading { margin: 20px 0 8px; font-size: 16px; font-weight: 600; }
+
+            .cf-bullet-list { margin: 0 0 4px; padding-left: 20px; font-size: 14px; line-height: 1.7; color: #334155; }
+
+            .cf-price-box {
+                margin: 18px 0;
+                padding: 16px 18px;
+                border: 1px solid #e2e8f0;
+                border-radius: 12px;
+                background: #f8fafc;
+            }
+
+            .cf-price-line { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: #0f172a; }
 
             /* KPI Cards (Matches Screenshot Bottom 3 Cards) */
             .cf-kpi-grid {

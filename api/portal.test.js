@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockRequest, createMockResponse } from './_lib/testUtils.js';
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +30,7 @@ const { default: handler, assessEligibility, pickDirectors, pickPscs } = await i
 const { resetRateLimits } = await import('./_lib/rateLimit.js');
 const { HttpError } = await import('./_lib/http.js');
 const { CompaniesHouseError } = await import('./_lib/ch.js');
+const { BUSINESS } = await import('../src/content/business.js');
 
 const ACTIVE_LTD = {
     company_number: '12345678',
@@ -305,10 +306,27 @@ describe('portal checkout', () => {
     const checkoutBody = JSON.stringify({ company_number: '12345678', amount: 1 });
 
     beforeEach(() => {
+        // Checkout is refused entirely while the filing backend cannot submit.
+        BUSINESS.capabilities.filingEnabled = true;
         mocks.createSession.mockResolvedValue({
             id: 'cs_test_123',
             url: 'https://checkout.stripe.test/cs_test_123',
         });
+    });
+
+    afterEach(() => {
+        BUSINESS.capabilities.filingEnabled = false;
+    });
+
+    it('refuses to take payment while filing is disabled', async () => {
+        BUSINESS.capabilities.filingEnabled = false;
+        stubSupabase({ users: { data: [{ id: 1 }] }, charges: { data: [{ fee: 75 }] } });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(503);
+        expect(res.body.error.code).toBe('filing_unavailable');
+        expect(mocks.createSession).not.toHaveBeenCalled();
     });
 
     it('charges the server-side price and ignores any amount in the body', async () => {
@@ -413,6 +431,109 @@ describe('portal checkout', () => {
 
         expect(res.statusCode).toBe(409);
         expect(res.body.error.code).toBe('no_confirmation_date');
+    });
+});
+
+describe('portal file', () => {
+    const completeDraft = {
+        changed: false,
+        directors: { 'SMITH, Jane': { mode: 'already' } },
+        registeredEmail: 'filings@example.co.uk',
+        registeredEmailConfirmed: true,
+        declarations: { lawful: true, s853a: true, authority: true },
+    };
+
+    const fileBody = (overrides = {}) =>
+        JSON.stringify({
+            company_number: '12345678',
+            authentication_code: 'AB12CD',
+            draft: completeDraft,
+            ...overrides,
+        });
+
+    const paidOrder = {
+        id: 'order-paid',
+        payment_status: 'paid',
+        filing_status: 'not_submitted',
+        confirmation_date: '2027-01-01',
+        amount_total_pence: 7500,
+    };
+
+    function withRegisterAndOrder(orders = [paidOrder]) {
+        mocks.chGet.mockImplementation(async (path) => {
+            if (path.endsWith('/officers')) {
+                return { items: [{ name: 'SMITH, Jane', officer_role: 'director' }] };
+            }
+            return ACTIVE_LTD;
+        });
+        return stubSupabase({
+            users: { data: [{ id: 1 }] },
+            charges: { data: [{ fee: 75 }] },
+            cs01_orders: { data: orders },
+        });
+    }
+
+    it('refuses to submit without a paid order', async () => {
+        withRegisterAndOrder([]);
+
+        const res = await call({ action: 'file', method: 'POST', body: fileBody() });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body.error.code).toBe('not_paid');
+    });
+
+    it('rejects an incomplete draft and names the missing tasks', async () => {
+        withRegisterAndOrder();
+
+        const res = await call({
+            action: 'file',
+            method: 'POST',
+            body: fileBody({ draft: { changed: null } }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(res.body.error.code).toBe('incomplete');
+        expect(Object.keys(res.body.errors).sort()).toEqual([
+            'declarations',
+            'details',
+            'email',
+            'identity',
+        ]);
+    });
+
+    it('rejects a malformed authentication code before doing anything else', async () => {
+        withRegisterAndOrder();
+
+        const res = await call({
+            action: 'file',
+            method: 'POST',
+            body: fileBody({ authentication_code: 'X' }),
+        });
+
+        expect(res.statusCode).toBe(400);
+        expect(res.body.error.code).toBe('invalid_auth_code');
+    });
+
+    it('does not call the filing service while filing is disabled, and logs no codes', async () => {
+        withRegisterAndOrder();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fetchSpy = vi.fn();
+        const original = globalThis.fetch;
+        globalThis.fetch = fetchSpy;
+
+        try {
+            const res = await call({ action: 'file', method: 'POST', body: fileBody() });
+
+            expect(res.statusCode).toBe(503);
+            expect(res.body.error.code).toBe('filing_not_enabled');
+            expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+            globalThis.fetch = original;
+        }
+
+        const logged = warn.mock.calls.flat().join(' ');
+        expect(logged).toContain('[redacted]');
+        expect(logged).not.toContain('AB12CD');
     });
 });
 

@@ -17,8 +17,18 @@ import { isNotFound, chGet, CompaniesHouseError } from './_lib/ch.js';
 import { requireUser } from './_lib/auth.js';
 import { allowMethods, fail, handleError, HttpError, readJson, sendJson } from './_lib/http.js';
 import { enforceRateLimit } from './_lib/rateLimit.js';
+import { requireEnv } from './_lib/env.js';
 import { siteUrl, stripeClient } from './_lib/stripe.js';
 import { supabaseAdmin } from './_lib/supabaseAdmin.js';
+import {
+    describeRejection,
+    isAccepted,
+    isValidAuthCode,
+    normaliseAuthCode,
+    normalisePersonalCode,
+    redactFilingPayload,
+    validateSubmission,
+} from '../src/lib/cs01.js';
 import { COMPANY_NUMBER_PATTERN, normaliseCompanyNumber } from '../src/lib/companyNumber.js';
 import { SERVICE_TOTAL_GBP, splitTotal } from '../src/lib/pricing.js';
 import { BUSINESS } from '../src/content/business.js';
@@ -39,6 +49,8 @@ export default async function handler(req, res) {
                 return await handleProfile(req, res);
             case 'checkout':
                 return await handleCheckout(req, res);
+            case 'file':
+                return await handleFile(req, res);
             default:
                 return fail(res, 404, 'unknown_action', 'That request is not supported.');
         }
@@ -173,6 +185,10 @@ async function handleProfile(req, res) {
         readOrders(companyNumber, user.email),
     ]);
 
+    // A submitted order becomes "accepted" when the register has moved on, decided here
+    // rather than in the browser.
+    const settledOrders = await settleAcceptedOrders(company, orders);
+
     return sendJson(res, 200, {
         ok: true,
         user: { email: user.email },
@@ -187,7 +203,7 @@ async function handleProfile(req, res) {
         eligibility: assessEligibility(company),
         // The caller's own orders for this company. This is the only thing the UI
         // treats as proof of payment.
-        orders,
+        orders: settledOrders,
     });
 }
 
@@ -334,6 +350,15 @@ async function handleCheckout(req, res) {
         );
     }
 
+    if (!BUSINESS.capabilities.filingEnabled) {
+        // Taking money for a filing we cannot submit would be worse than refusing.
+        throw new HttpError(
+            503,
+            'filing_unavailable',
+            'We are not able to submit statements to Companies House at the moment, so we are not taking payment. Please contact us and we will let you know as soon as it is available.'
+        );
+    }
+
     const orderId = await createPendingOrder({
         company_number: companyNumber,
         email: user.email,
@@ -438,6 +463,219 @@ async function findPaidOrder(companyNumber, confirmationDate) {
         throw new HttpError(500, 'server_error', 'We could not check your order. Please try again.');
     }
     return (data || []).find((order) => order.filing_status !== 'rejected') || null;
+}
+
+// ─────────────────────────────── file ───────────────────────────────
+
+/**
+ * Submit the statement.
+ *
+ * Every answer is re-checked against the register here, because the browser's copy of
+ * the draft is not evidence of anything. The authentication code and the personal codes
+ * are used once: they are never written to the database and never written to the log.
+ */
+async function handleFile(req, res) {
+    if (!allowMethods(req, res, ['POST'])) return;
+    enforceRateLimit(req, res, { route: 'portal-file', limit: 10 });
+
+    const user = await requireUser(req);
+    const body = await readJson(req, { limit: 65_536 });
+    const companyNumber = normaliseCompanyNumber(body?.company_number);
+
+    if (!COMPANY_NUMBER_PATTERN.test(companyNumber)) {
+        throw new HttpError(400, 'invalid_company_number', 'Enter a company number of 8 characters.');
+    }
+    await assertClaimed(companyNumber, user.email);
+
+    const orders = await readOrders(companyNumber, user.email);
+    const order = orders.find(
+        (row) => row.payment_status === 'paid' && row.filing_status !== 'accepted'
+    );
+    if (!order) {
+        throw new HttpError(
+            409,
+            'not_paid',
+            'We have not received payment for this statement, so there is nothing to submit yet.'
+        );
+    }
+
+    // Re-read the register: the company name, address, SIC codes and directors must come
+    // from Companies House, not from the request.
+    const company = await fetchCompany(companyNumber);
+    const officers = await fetchOptional(`company/${companyNumber}/officers`);
+    const directors = pickDirectors(officers);
+
+    const check = validateSubmission({
+        draft: body?.draft,
+        directors,
+        changesSupported: BUSINESS.capabilities.changesSupported,
+    });
+    if (!check.ok) {
+        return sendJson(res, 400, {
+            ok: false,
+            error: {
+                code: 'incomplete',
+                message: 'Some answers are missing. Please complete every task and try again.',
+            },
+            errors: check.errors,
+        });
+    }
+
+    const authenticationCode = normaliseAuthCode(body?.authentication_code);
+    if (!isValidAuthCode(authenticationCode)) {
+        return sendJson(res, 400, {
+            ok: false,
+            error: {
+                code: 'invalid_auth_code',
+                message: 'Enter the 6-character company authentication code.',
+            },
+        });
+    }
+
+    const payload = buildFilingPayload({
+        body,
+        company,
+        companyNumber,
+        directors,
+        order,
+        user,
+        authenticationCode,
+    });
+
+    if (!BUSINESS.capabilities.filingEnabled) {
+        // The deployed function ignores the codes and its gateway credentials are
+        // rejected (docs/PHASE2_ANSWERS.md). Calling it would produce a rejection after
+        // we have taken payment, so refuse and explain instead.
+        console.warn(
+            '[portal] filing requested while filing is disabled; order',
+            order.id,
+            JSON.stringify(redactFilingPayload(payload))
+        );
+        throw new HttpError(
+            503,
+            'filing_not_enabled',
+            'We are still finishing our connection to Companies House. Your payment is recorded, nothing further will be charged, and we will email you as soon as your statement is submitted.'
+        );
+    }
+
+    const outcome = await submitFiling(payload);
+
+    const { error: updateError } = await supabaseAdmin()
+        .from('cs01_orders')
+        .update({
+            filing_status: outcome.accepted ? 'submitted' : 'rejected',
+            filing_reference: outcome.reference || null,
+            filing_mode: outcome.mode || null,
+            rejection_reason: outcome.accepted ? null : outcome.reason || null,
+            submitted_at: new Date().toISOString(),
+        })
+        .eq('id', order.id);
+
+    if (updateError) {
+        console.error('[portal] could not record the filing outcome:', updateError.message);
+    }
+
+    if (!outcome.accepted) {
+        throw new HttpError(502, 'filing_rejected', describeRejection(outcome.reason));
+    }
+
+    return sendJson(res, 200, {
+        ok: true,
+        filing_status: 'submitted',
+        filing_mode: outcome.mode || null,
+        filing_reference: outcome.reference || null,
+    });
+}
+
+/** The exact body `file-confirmation-statement` is documented to accept. */
+function buildFilingPayload({ body, company, companyNumber, directors, order, user, authenticationCode }) {
+    const draft = body?.draft || {};
+    const answers = draft.directors || {};
+    const needsDob = BUSINESS.capabilities.requiresDirectorDob;
+
+    return {
+        company_number: companyNumber,
+        company_name: company.company_name,
+        statement_date: company.confirmation_statement?.next_made_up_to,
+        email: user.email,
+        registered_office_address: company.registered_office_address || null,
+        sic_codes: company.sic_codes || [],
+        directors: directors.map((director) => {
+            const answer = answers[director.name] || {};
+            const entry = { name: director.name, role: director.officer_role };
+
+            if (answer.mode === 'already') {
+                entry.personal_code_already_provided = true;
+            } else {
+                entry.personal_code = normalisePersonalCode(answer.code);
+            }
+            if (needsDob && draft.directorDob?.[director.name]) {
+                entry.date_of_birth = draft.directorDob[director.name];
+            }
+            return entry;
+        }),
+        // The amount comes from the order, never from the request.
+        amount_paid: Number(order.amount_total_pence) / 100,
+        authentication_code: authenticationCode,
+        registered_email_address: String(draft.registeredEmail || '').trim().toLowerCase(),
+        lawful_purpose_statement: Boolean(draft.declarations?.lawful),
+        order_id: order.id,
+    };
+}
+
+/** Call the filing function with the service role and interpret its answer. */
+async function submitFiling(payload) {
+    const base = requireEnv('SUPABASE_URL').replace(/\/+$/, '');
+    const key = requireEnv('SUPABASE_SERVICE_ROLE_KEY');
+
+    const response = await fetch(`${base}/functions/v1/file-confirmation-statement`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${key}`,
+            apikey: key,
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+    });
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        return {
+            accepted: false,
+            reason: String(result?.error || `The filing service returned ${response.status}.`),
+        };
+    }
+
+    // Only an explicit acceptance counts as accepted.
+    const accepted = result?.accepted === true || result?.status === 'accepted';
+    return {
+        accepted,
+        reference: result?.filing_reference || result?.submission_number || null,
+        mode: result?.mode || result?.filing_mode || 'live',
+        reason: accepted ? null : String(result?.error || 'Companies House did not accept the statement.'),
+    };
+}
+
+/** Promote a submitted order to accepted once the register shows the new statement. */
+async function settleAcceptedOrders(company, orders) {
+    const settled = [];
+
+    for (const order of orders) {
+        if (order.filing_status === 'submitted' && isAccepted(company, order)) {
+            const { error } = await supabaseAdmin()
+                .from('cs01_orders')
+                .update({ filing_status: 'accepted', decided_at: new Date().toISOString() })
+                .eq('id', order.id);
+
+            if (!error) {
+                settled.push({ ...order, filing_status: 'accepted' });
+                continue;
+            }
+            console.warn('[portal] could not mark an order accepted:', error.message);
+        }
+        settled.push(order);
+    }
+    return settled;
 }
 
 // ─────────────────────────────── shaping ───────────────────────────────
