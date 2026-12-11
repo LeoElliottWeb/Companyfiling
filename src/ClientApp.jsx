@@ -1,7 +1,9 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
 import { normaliseCompanyNumber } from './lib/companyNumber.js';
-import { hasPaidOrder, pickCurrentOrder } from './lib/orders.js';
+import { BUSINESS } from './content/business.js';
+import { describeError } from './lib/errors.js';
+import { hasPaidOrder } from './lib/orders.js';
 import {
     getAccessToken,
     supabase,
@@ -9,8 +11,14 @@ import {
     supabaseUrl,
 } from './lib/supabaseClient.js';
 import SignIn from './client/SignIn.jsx';
+import BrandLogo from './client/BrandLogo.jsx';
+import PortalLayout from './client/PortalLayout.jsx';
+import CompanyHeader from './client/CompanyHeader.jsx';
+import Overview from './client/Overview.jsx';
+import Account from './client/Account.jsx';
 import Cs01Flow from './client/cs01/Cs01Flow.jsx';
 import PortalFooter from './client/PortalFooter.jsx';
+import './client/portal.css';
 
 // Public register data comes through our own proxy, which holds the Companies House
 // key on the server. Nothing in this file may contain a secret.
@@ -47,51 +55,17 @@ function clearPaymentQuery() {
     window.history.replaceState({}, '', url.toString());
 }
 
-// Reusable Brand Logo matching companyfiling.online
-function BrandLogo() {
-    return (
-        <a href="/info" className="cf-brand">
-            <div className="cf-logo-box">
-                <svg viewBox="0 0 120 92" width="100%" height="100%" role="img" aria-label="companyfiling.online logo">
-                    <defs>
-                        <linearGradient id="cf-doc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" stopColor="#0284c7" />
-                            <stop offset="100%" stopColor="#14b8a6" />
-                        </linearGradient>
-                        <linearGradient id="cf-house-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" stopColor="#1e3a8a" />
-                            <stop offset="100%" stopColor="#2563eb" />
-                        </linearGradient>
-                    </defs>
-                    <rect x="21" y="14" width="8" height="16" fill="#1d4ed8" />
-                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="url(#cf-house-grad)" />
-                    <path d="M34 32l12 11v7H34z" fill="#14b8a6" />
-                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="url(#cf-house-grad)" />
-                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="url(#cf-doc-grad)" />
-                    <path d="M89 18v16h16z" fill="#14b8a6" />
-                    <path d="M45 78l31.5-28.5-6-6 18.5-3-3 18.5-6-6-30.5 29.5z" fill="#1d4ed8" />
-                </svg>
-            </div>
-            <span className="cf-brand-text">
-                companyfiling<span>.online</span>
-            </span>
-        </a>
-    );
-}
+// Reusable Brand Logo matching companyfiling.online — moved to src/client/BrandLogo.jsx
 
 export default function ClientApp() {
     // Responsive state
     const [isMobile, setIsMobile] = useState(() =>
         typeof window !== 'undefined' ? window.innerWidth <= 768 : false
     );
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
     useEffect(() => {
         const mediaQuery = window.matchMedia('(max-width: 768px)');
-        const handleResize = (e) => {
-            setIsMobile(e.matches);
-            if (!e.matches) setMobileMenuOpen(false);
-        };
+        const handleResize = (e) => setIsMobile(e.matches);
         setIsMobile(mediaQuery.matches);
         mediaQuery.addEventListener('change', handleResize);
         return () => mediaQuery.removeEventListener('change', handleResize);
@@ -164,31 +138,6 @@ export default function ClientApp() {
     // Derived display values
     const displayCompanyName = chProfile?.company_name || companyRecord?.company_name || 'Your Company';
     const displayCompanyNumber = companyRecord?.company_number || clientSession?.company_number || '';
-
-    // Confirmation statement dates
-    const nextStatementDue =
-        chProfile?.confirmation_statement?.next_due || companyRecord?.next_confirmation_statement || null;
-    const nextStatementMadeUpTo =
-        chProfile?.confirmation_statement?.next_made_up_to || nextStatementDue || null;
-    const dueSoon =
-        Boolean(chProfile?.confirmation_statement?.overdue) || isDueWithinThreeMonths(nextStatementDue);
-    const overdue =
-        Boolean(chProfile?.confirmation_statement?.overdue) || isOverdue(nextStatementDue);
-
-    // Annual accounts dates (from Companies House)
-    const nextAccountsDue = chProfile?.accounts?.next_due || null;
-    const nextAccountsMadeUpTo = chProfile?.accounts?.next_made_up_to || null;
-    const lastAccountsMadeUpTo = chProfile?.accounts?.last_accounts?.made_up_to || null;
-    const accountsDueSoon =
-        Boolean(chProfile?.accounts?.overdue) || isDueWithinThreeMonths(nextAccountsDue);
-    const accountsOverdue =
-        Boolean(chProfile?.accounts?.overdue) || isOverdue(nextAccountsDue);
-
-    // Estimated Corporation Tax dates (calculated from accounting period end date)
-    const { paymentDue: estCorpTaxPaymentDue, returnDue: estCorpTaxReturnDue } =
-        getEstimatedCorpTaxDates(nextAccountsMadeUpTo);
-    const corpTaxDueSoon = isDueWithinThreeMonths(estCorpTaxPaymentDue);
-    const corpTaxOverdue = isOverdue(estCorpTaxPaymentDue);
 
     // Filing workflow statuses
     const latestFiling = filingHistory[0] || null;
@@ -290,7 +239,9 @@ export default function ClientApp() {
             const data = await res.json().catch(() => ({}));
 
             if (!res.ok) {
-                throw new Error(data?.error?.message || 'We could not load your company details.');
+                const error = new Error(data?.error?.message || 'We could not load your company details.');
+                error.code = data?.error?.code;
+                throw error;
             }
 
             setChProfile(data.company || null);
@@ -323,7 +274,7 @@ export default function ClientApp() {
             return data;
         } catch (err) {
             console.error('[Load Client Data Error]', err);
-            setError(err.message || 'We could not load your company details.');
+            setError(describeError(err).message);
             return null;
         } finally {
             setLoading(false);
@@ -349,7 +300,9 @@ export default function ClientApp() {
                 });
                 const claim = await claimRes.json().catch(() => ({}));
                 if (!claimRes.ok) {
-                    throw new Error(claim?.error?.message || 'We could not open your company portal.');
+                    const error = new Error(claim?.error?.message || 'We could not open your company portal.');
+                    error.code = claim?.error?.code;
+                    throw error;
                 }
                 if (!active) return;
 
@@ -358,7 +311,7 @@ export default function ClientApp() {
             } catch (err) {
                 if (!active) return;
                 console.error('[Portal bootstrap error]', err);
-                setError(err.message || 'We could not open your company portal.');
+                setError(describeError(err).message);
                 setLoading(false);
             }
         })();
@@ -415,58 +368,6 @@ export default function ClientApp() {
         ]
             .filter(Boolean)
             .join(', ');
-    }
-
-    function isDueWithinThreeMonths(dateString) {
-        if (!dateString) return false;
-        const dueDate = new Date(dateString);
-        if (isNaN(dueDate.getTime())) return false;
-        const today = new Date();
-        const threeMonthsFromNow = new Date();
-        threeMonthsFromNow.setMonth(today.getMonth() + 3);
-        dueDate.setHours(0, 0, 0, 0);
-        today.setHours(0, 0, 0, 0);
-        threeMonthsFromNow.setHours(0, 0, 0, 0);
-        return dueDate <= threeMonthsFromNow;
-    }
-
-    function isOverdue(dateString) {
-        if (!dateString) return false;
-        const dueDate = new Date(dateString);
-        if (isNaN(dueDate.getTime())) return false;
-        const today = new Date();
-        dueDate.setHours(0, 0, 0, 0);
-        today.setHours(0, 0, 0, 0);
-        return dueDate < today;
-    }
-
-    function getEstimatedCorpTaxDates(madeUpToDate) {
-        if (!madeUpToDate || typeof madeUpToDate !== 'string') {
-            return { paymentDue: null, returnDue: null };
-        }
-        const parts = madeUpToDate.split('-').map(Number);
-        if (parts.length !== 3 || parts.some(isNaN)) {
-            return { paymentDue: null, returnDue: null };
-        }
-
-        const [year, month, day] = parts;
-        const lastDayOfOrigMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-
-        let paymentDate;
-        let returnDate;
-
-        if (day === lastDayOfOrigMonth) {
-            paymentDate = new Date(Date.UTC(year, month + 9, 1));
-            returnDate = new Date(Date.UTC(year + 1, month, 0));
-        } else {
-            paymentDate = new Date(Date.UTC(year, month - 1 + 9, day + 1));
-            returnDate = new Date(Date.UTC(year + 1, month - 1, day));
-        }
-
-        return {
-            paymentDue: paymentDate.toISOString().split('T')[0],
-            returnDue: returnDate.toISOString().split('T')[0],
-        };
     }
 
     function formatStatus(status) {
@@ -754,7 +655,6 @@ export default function ClientApp() {
     if (!clientSession) {
         return (
             <div className="cf-portal-root">
-                <PortalStyles />
                 <header className="cf-navbar">
                     <div className="cf-nav-inner">
                         <BrandLogo />
@@ -862,118 +762,23 @@ export default function ClientApp() {
     // =========================================================================
     // AUTHENTICATED CLIENT PORTAL UI
     // =========================================================================
-    const navItems = [
-        { id: 'company', label: 'Company Overview' },
-        { id: 'preparation', label: 'File CS01 Statement' },
-        { id: 'directors', label: `Directors (${directors.length})` },
-        { id: 'history', label: `Filing History (${filingHistory.length})` },
-        { id: 'account', label: 'Account' },
-    ];
-
     return (
         <div className="cf-portal-root">
-            <PortalStyles />
-
-            {/* Top White Navigation Bar */}
-            <header className="cf-navbar">
-                <div className="cf-nav-inner">
-                    <BrandLogo />
-
-                    {/* Desktop Pill Navigation */}
-                    {!isMobile && (
-                        <nav className="cf-nav-links" aria-label="Portal Navigation">
-                            {navItems.map((item) => (
-                                <button
-                                    key={item.id}
-                                    type="button"
-                                    onClick={() => setView(item.id)}
-                                    className={`cf-nav-pill ${view === item.id ? 'active' : ''}`}
-                                >
-                                    {item.label}
-                                </button>
-                            ))}
-                        </nav>
-                    )}
-
-                    {/* Right Action Buttons */}
-                    <div className="cf-nav-actions">
-                        {!isMobile && (
-                            <button
-                                type="button"
-                                onClick={() => loadClientData(displayCompanyNumber)}
-                                className="cf-btn cf-btn-secondary"
-                                disabled={loading}
-                            >
-                                {loading ? 'Syncing…' : 'Refresh Data'}
-                            </button>
-                        )}
-                        <button type="button" onClick={handleLogout} className="cf-btn cf-btn-danger-soft">
-                            Logout
-                        </button>
-
-                        {isMobile && (
-                            <button
-                                type="button"
-                                onClick={() => setMobileMenuOpen((o) => !o)}
-                                className="cf-btn cf-btn-secondary"
-                                aria-label="Toggle Menu"
-                            >
-                                {mobileMenuOpen ? '✕' : '☰'}
-                            </button>
-                        )}
-                    </div>
-                </div>
-
-                {/* Mobile Drawer */}
-                {isMobile && mobileMenuOpen && (
-                    <div className="cf-mobile-drawer">
-                        {navItems.map((item) => (
-                            <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => {
-                                    setView(item.id);
-                                    setMobileMenuOpen(false);
-                                }}
-                                className={`cf-mobile-nav-item ${view === item.id ? 'active' : ''}`}
-                            >
-                                {item.label}
-                            </button>
-                        ))}
-                    </div>
-                )}
-            </header>
-
-            <main className="cf-main-container">
-                {/* Company Header Banner */}
-                <section className="cf-company-hero">
-                    <div>
-                        <div className="cf-pill-badge">
-                            <span className="cf-pill-dot" />
-                            Company No. {displayCompanyNumber} • {formatStatus(chProfile?.company_status || 'active')}
-                        </div>
-                        <h1 className="cf-company-title">{displayCompanyName}</h1>
-                        <p className="cf-company-sub">
-                            Registered Office: {formatAddress(chProfile?.registered_office_address)}
-                        </p>
-                    </div>
-
-                    <div className="cf-hero-cta-group">
-                        {!isFiled ? (
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setView('preparation');
-                                }}
-                                className="cf-btn cf-btn-emerald"
-                            >
-                                File Confirmation Statement (£{displayFee}) →
-                            </button>
-                        ) : (
-                            <span className="cf-status-chip cf-status-green">✓ CS01 Filed &amp; Up to Date</span>
-                        )}
-                    </div>
-                </section>
+            <PortalLayout
+                view={view}
+                onNavigate={setView}
+                onSignOut={handleLogout}
+                isMobile={isMobile}
+            >
+                {/* Company header */}
+                <CompanyHeader
+                    company={chProfile}
+                    companyNumber={displayCompanyNumber}
+                    companyName={displayCompanyName}
+                    isFiled={isFiled}
+                    price={displayFee}
+                    onFile={() => setView('preparation')}
+                />
 
                 {/* Global Alerts */}
                 {error && <div className="cf-banner cf-banner-error">{error}</div>}
@@ -1003,186 +808,23 @@ export default function ClientApp() {
                     </div>
                 )}
 
-                {/* 3-Card Compliance KPI Row (Matches Screenshot KPI Cards) */}
-                <section className="cf-kpi-grid">
-                    {/* KPI 1: Confirmation Statement */}
-                    <div className="cf-kpi-card">
-                        <span className="cf-kpi-label">CONFIRMATION STATEMENT (CS01)</span>
-                        <div className={`cf-kpi-value ${overdue ? 'text-red' : dueSoon ? 'text-blue' : 'text-emerald'}`}>
-                            {formatDate(nextStatementDue)}
-                        </div>
-                        <p className="cf-kpi-hint">
-                            Made up to {formatDate(nextStatementMadeUpTo)} •{' '}
-                            {overdue ? 'Overdue' : dueSoon ? 'Due within 3 months' : 'In good standing'}
-                        </p>
-                    </div>
-
-                    {/* KPI 2: Annual Accounts */}
-                    <div className="cf-kpi-card">
-                        <span className="cf-kpi-label">ANNUAL ACCOUNTS DUE</span>
-                        <div className={`cf-kpi-value ${accountsOverdue ? 'text-red' : accountsDueSoon ? 'text-blue' : 'text-slate'}`}>
-                            {formatDate(nextAccountsDue)}
-                        </div>
-                        <p className="cf-kpi-hint">
-                            Period ending {formatDate(nextAccountsMadeUpTo)}
-                            {lastAccountsMadeUpTo ? ` (Last: ${formatDate(lastAccountsMadeUpTo)})` : ''}
-                        </p>
-                    </div>
-
-                    {/* KPI 3: Estimated Corporation Tax */}
-                    <div className="cf-kpi-card">
-                        <span className="cf-kpi-label">EST. CORPORATION TAX PAYMENT</span>
-                        <div className={`cf-kpi-value ${corpTaxOverdue ? 'text-red' : corpTaxDueSoon ? 'text-blue' : 'text-slate'}`}>
-                            {formatDate(estCorpTaxPaymentDue)}
-                        </div>
-                        <p className="cf-kpi-hint">
-                            CT600 Return est. due {formatDate(estCorpTaxReturnDue)}
-                        </p>
-                    </div>
-                </section>
-
                 {/* ============================================================= */}
                 {/* VIEW 1: COMPANY OVERVIEW                                      */}
                 {/* ============================================================= */}
                 {view === 'company' && (
-                    <div className="cf-content-stack">
-                        {/* Quick Filing Action Card */}
-                        <div className="cf-card cf-highlight-card">
-                            <div className="cf-card-split">
-                                <div>
-                                    <span className="cf-eyebrow text-blue">CS01 Filing &amp; Automated Reminders</span>
-                                    <h2 className="cf-card-title">
-                                        {isFiled
-                                            ? 'Your Confirmation Statement is Filed'
-                                            : 'Ready to Approve & File Your Confirmation Statement?'}
-                                    </h2>
-                                    <p className="cf-card-desc">
-                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details and submit online in under 2 minutes.
-                                    </p>
-                                </div>
-                                <div className="cf-card-actions">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setView('preparation');
-                                        }}
-                                        className="cf-btn cf-btn-emerald"
-                                    >
-                                        {isFiled ? 'View Filing Details' : 'Start CS01 Review →'}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Two-Column Company Details Grid */}
-                        <div className="cf-two-col">
-                            {/* Registered Details */}
-                            <div className="cf-card">
-                                <div className="cf-card-header">
-                                    <h3 className="cf-card-title">Companies House Register</h3>
-                                    <span className="cf-status-chip cf-status-blue">Live Sync</span>
-                                </div>
-                                <dl className="cf-dl">
-                                    <div className="cf-dl-row">
-                                        <dt>Company Name</dt>
-                                        <dd>{displayCompanyName}</dd>
-                                    </div>
-                                    <div className="cf-dl-row">
-                                        <dt>Company Number</dt>
-                                        <dd>{displayCompanyNumber}</dd>
-                                    </div>
-                                    <div className="cf-dl-row">
-                                        <dt>Company Type</dt>
-                                        <dd>{formatStatus(chProfile?.type || 'ltd')}</dd>
-                                    </div>
-                                    <div className="cf-dl-row">
-                                        <dt>Incorporated On</dt>
-                                        <dd>{formatDate(chProfile?.date_of_creation)}</dd>
-                                    </div>
-                                    <div className="cf-dl-row">
-                                        <dt>SIC Codes</dt>
-                                        <dd>{(chProfile?.sic_codes || []).join(', ') || 'Not listed'}</dd>
-                                    </div>
-                                    <div className="cf-dl-row">
-                                        <dt>Registered Office</dt>
-                                        <dd>{formatAddress(chProfile?.registered_office_address)}</dd>
-                                    </div>
-                                </dl>
-                            </div>
-
-                            {/* Notification Email & Active Officers Summary */}
-                            <div className="cf-card">
-                                <div className="cf-card-header">
-                                    <h3 className="cf-card-title">Reminder Alerts &amp; Officers</h3>
-                                    <button
-                                        type="button"
-                                        onClick={() => setView('directors')}
-                                        className="cf-link-btn"
-                                    >
-                                        Manage Directors →
-                                    </button>
-                                </div>
-
-                                <div className="cf-email-box">
-                                    <div className="cf-email-box-top">
-                                        <span className="cf-meta-label">Deadline Alert Email</span>
-                                        <button
-                                            type="button"
-                                            onClick={() => setView('account')}
-                                            className="cf-link-btn"
-                                        >
-                                            Change in Account →
-                                        </button>
-                                    </div>
-
-                                    <p className="cf-email-val">
-                                        {clientSession?.email || 'No email address on this account'}
-                                    </p>
-                                    <p className="cf-muted-text" style={{ fontSize: 12 }}>
-                                        This is the address you signed in with. We never show an address
-                                        we hold for anyone else.
-                                    </p>
-                                </div>
-
-                                <div className="cf-officers-preview">
-                                    <span className="cf-meta-label" style={{ display: 'block', marginBottom: 10 }}>
-                                        Active Directors ({directors.length})
-                                    </span>
-                                    {directors.length === 0 ? (
-                                        <p className="cf-muted-text">No active officers loaded.</p>
-                                    ) : (
-                                        <ul className="cf-officer-list">
-                                            {directors.map((dir) => {
-                                                const st = veriffStatus[dir.name] || 'idle';
-                                                return (
-                                                    <li key={dir.name} className="cf-officer-item">
-                                                        <div>
-                                                            <strong>{dir.name}</strong>
-                                                            <span>{dir.role}</span>
-                                                        </div>
-                                                        <span
-                                                            className={`cf-status-chip ${st === 'verified'
-                                                                    ? 'cf-status-green'
-                                                                    : st === 'submitted'
-                                                                        ? 'cf-status-blue'
-                                                                        : 'cf-status-neutral'
-                                                                }`}
-                                                        >
-                                                            {st === 'verified'
-                                                                ? '✓ Verified'
-                                                                : st === 'submitted'
-                                                                    ? 'In Review'
-                                                                    : 'Unverified'}
-                                                        </span>
-                                                    </li>
-                                                );
-                                            })}
-                                        </ul>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <Overview
+                        company={chProfile}
+                        companyNumber={displayCompanyNumber}
+                        companyName={displayCompanyName}
+                        directors={directors}
+                        order={orders[0] || null}
+                        isFiled={isFiled}
+                        loading={loading}
+                        userEmail={clientSession?.email}
+                        showCorpTaxEstimate={BUSINESS.capabilities.showCorpTaxEstimate}
+                        onFile={() => setView('preparation')}
+                        onOpenAccount={() => setView('account')}
+                    />
                 )}
 
                 {/* ============================================================= */}
@@ -1343,975 +985,21 @@ export default function ClientApp() {
                 {/* VIEW 5: ACCOUNT                                                */}
                 {/* ============================================================= */}
                 {view === 'account' && (
-                    <div className="cf-card" style={{ maxWidth: 560 }}>
-                        <div className="cf-card-header">
-                            <div>
-                                <h2 className="cf-card-title">Account</h2>
-                                <p className="cf-card-desc">
-                                    You sign in with a one-time code sent to your email, so there is no
-                                    password to manage.
-                                </p>
-                            </div>
-                        </div>
-
-                        {emailMessage && (
-                            <div
-                                className={`cf-banner ${emailMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}
-                                role="status"
-                            >
-                                {emailMessage.text}
-                            </div>
-                        )}
-
-                        <dl className="cf-dl" style={{ marginTop: 16 }}>
-                            <div className="cf-dl-row">
-                                <dt>Email address</dt>
-                                <dd>{clientSession?.email || '—'}</dd>
-                            </div>
-                            <div className="cf-dl-row">
-                                <dt>Company</dt>
-                                <dd>
-                                    {displayCompanyName} ({displayCompanyNumber})
-                                </dd>
-                            </div>
-                        </dl>
-
-                        <form onSubmit={handleChangeAccountEmail} className="cf-auth-body" style={{ marginTop: 8 }}>
-                            <div className="cf-field">
-                                <label htmlFor="account-email">New email address</label>
-                                <input
-                                    id="account-email"
-                                    type="email"
-                                    autoComplete="email"
-                                    value={emailDraft}
-                                    onChange={(e) => setEmailDraft(e.target.value)}
-                                    placeholder={clientSession?.email || 'you@company.co.uk'}
-                                    className="cf-input"
-                                />
-                            </div>
-                            <button type="submit" disabled={emailBusy} className="cf-btn cf-btn-emerald">
-                                {emailBusy ? 'Sending the link…' : 'Send confirmation link'}
-                            </button>
-                        </form>
-
-                        <div
-                            className="cf-card-actions"
-                            style={{ marginTop: 24, display: 'flex', gap: 12, flexWrap: 'wrap' }}
-                        >
-                            <button type="button" onClick={handleLogout} className="cf-btn cf-btn-secondary">
-                                Sign out
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleSignOutEverywhere}
-                                className="cf-btn cf-btn-danger-soft"
-                            >
-                                Sign out of all devices
-                            </button>
-                        </div>
-                    </div>
+                    <Account
+                        email={clientSession?.email}
+                        companyName={displayCompanyName}
+                        companyNumber={displayCompanyNumber}
+                        emailDraft={emailDraft}
+                        onEmailDraftChange={setEmailDraft}
+                        onEmailSubmit={handleChangeAccountEmail}
+                        emailBusy={emailBusy}
+                        emailMessage={emailMessage}
+                        onSignOut={handleLogout}
+                        onSignOutEverywhere={handleSignOutEverywhere}
+                    />
                 )}
-            </main>
-            <PortalFooter />
+            </PortalLayout>
         </div>
     );
 }
 
-// =============================================================================
-// EMBEDDED LIGHT-MODE SAAS STYLES (MATCHING INFO PAGE SCREENSHOT)
-// =============================================================================
-function PortalStyles() {
-    return (
-        <style>{`
-            .cf-portal-root {
-                min-height: 100vh;
-                background-color: #f8fafc;
-                color: #0f172a;
-                font-family: 'Inter Variable', 'Inter', system-ui, -apple-system, sans-serif;
-                -webkit-font-smoothing: antialiased;
-            }
-
-            .cf-portal-root *, .cf-portal-root *::before, .cf-portal-root *::after {
-                box-sizing: border-box;
-            }
-
-            /* Top Navigation Bar */
-            .cf-navbar {
-                position: sticky;
-                top: 0;
-                z-index: 40;
-                width: 100%;
-                background: rgba(255, 255, 255, 0.96);
-                backdrop-filter: blur(8px);
-                border-bottom: 1px solid #e2e8f0;
-            }
-
-            .cf-nav-inner {
-                max-width: 1280px;
-                margin: 0 auto;
-                padding: 12px 24px;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 16px;
-            }
-
-            .cf-brand {
-                display: inline-flex;
-                align-items: center;
-                gap: 12px;
-                text-decoration: none;
-            }
-
-            .cf-logo-box {
-                width: 56px;
-                height: 44px;
-                border-radius: 10px;
-                border: 1px solid #e2e8f0;
-                background: #f5f7f8;
-                padding: 5px;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-            }
-
-            .cf-brand-text {
-                font-size: 19px;
-                font-weight: 800;
-                letter-spacing: -0.02em;
-                color: #0f172a;
-            }
-
-            .cf-brand-text span {
-                color: #2563eb;
-            }
-
-            .cf-nav-links {
-                display: flex;
-                align-items: center;
-                gap: 6px;
-            }
-
-            .cf-nav-pill {
-                border: 1px solid transparent;
-                background: transparent;
-                color: #475569;
-                font-family: inherit;
-                font-size: 14px;
-                font-weight: 500;
-                padding: 8px 14px;
-                border-radius: 8px;
-                cursor: pointer;
-                transition: all 0.15s ease;
-            }
-
-            .cf-nav-pill:hover {
-                background: #f1f5f9;
-                color: #0f172a;
-            }
-
-            .cf-nav-pill.active {
-                background: #eff6ff;
-                border-color: #bfdbfe;
-                color: #1d4ed8;
-                font-weight: 600;
-            }
-
-            .cf-nav-actions {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-
-            .cf-mobile-drawer {
-                border-top: 1px solid #e2e8f0;
-                background: #ffffff;
-                padding: 12px 20px 16px;
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-            }
-
-            .cf-mobile-nav-item {
-                text-align: left;
-                border: none;
-                background: transparent;
-                padding: 10px 12px;
-                border-radius: 8px;
-                font-size: 14px;
-                font-weight: 500;
-                color: #334155;
-                cursor: pointer;
-            }
-
-            .cf-mobile-nav-item.active {
-                background: #eff6ff;
-                color: #1d4ed8;
-                font-weight: 600;
-            }
-
-            /* Buttons */
-            .cf-btn {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                gap: 6px;
-                font-family: inherit;
-                font-size: 14px;
-                font-weight: 600;
-                padding: 9px 16px;
-                border-radius: 8px;
-                border: 1px solid transparent;
-                cursor: pointer;
-                text-decoration: none;
-                transition: all 0.15s ease;
-            }
-
-            .cf-btn:disabled {
-                opacity: 0.6;
-                cursor: not-allowed;
-            }
-
-            .cf-btn-full {
-                width: 100%;
-                padding: 11px 18px;
-            }
-
-            .cf-btn-emerald {
-                background: #059669;
-                color: #ffffff;
-                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-            }
-
-            .cf-btn-emerald:hover:not(:disabled) {
-                background: #047857;
-            }
-
-            .cf-btn-secondary {
-                background: #ffffff;
-                border-color: #cbd5e1;
-                color: #334155;
-            }
-
-            .cf-btn-secondary:hover:not(:disabled) {
-                background: #f8fafc;
-            }
-
-            .cf-btn-blue-soft {
-                background: #eff6ff;
-                border-color: #bfdbfe;
-                color: #1d4ed8;
-            }
-
-            .cf-btn-blue-soft:hover:not(:disabled) {
-                background: #dbeafe;
-            }
-
-            .cf-btn-danger-soft {
-                background: #fef2f2;
-                border-color: #fecaca;
-                color: #b91c1c;
-            }
-
-            .cf-btn-danger-soft:hover:not(:disabled) {
-                background: #fee2e2;
-            }
-
-            .cf-link-btn {
-                border: none;
-                background: transparent;
-                color: #2563eb;
-                font-family: inherit;
-                font-size: 13px;
-                font-weight: 600;
-                cursor: pointer;
-                padding: 0;
-            }
-
-            .cf-link-btn:hover {
-                text-decoration: underline;
-            }
-
-            /* Pill Badge */
-            .cf-pill-badge {
-                display: inline-flex;
-                align-items: center;
-                gap: 8px;
-                padding: 5px 12px;
-                border-radius: 8px;
-                border: 1px solid #bfdbfe;
-                background: #eff6ff;
-                color: #1d4ed8;
-                font-size: 12px;
-                font-weight: 600;
-                margin-bottom: 12px;
-            }
-
-            .cf-pill-dot {
-                width: 7px;
-                height: 7px;
-                border-radius: 50%;
-                background: #2563eb;
-            }
-
-            /* Auth Layout */
-            .cf-auth-wrapper {
-                max-width: 480px;
-                margin: 48px auto;
-                padding: 0 20px;
-            }
-
-            .cf-auth-card {
-                background: #ffffff;
-                border: 1px solid #e2e8f0;
-                border-radius: 14px;
-                padding: 32px;
-                box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.06);
-            }
-
-            .cf-auth-title {
-                margin: 0 0 6px;
-                font-size: 24px;
-                font-weight: 800;
-                letter-spacing: -0.02em;
-                color: #0f172a;
-            }
-
-            .cf-auth-subtitle {
-                margin: 0 0 20px;
-                font-size: 14px;
-                line-height: 1.5;
-                color: #475569;
-            }
-
-            .cf-locked-meta {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 12px;
-                background: #f8fafc;
-                border: 1px solid #e2e8f0;
-                border-radius: 10px;
-                padding: 12px 14px;
-                margin-bottom: 18px;
-            }
-
-            .cf-meta-label {
-                display: block;
-                font-size: 11px;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.05em;
-                color: #64748b;
-            }
-
-            .cf-meta-val {
-                display: block;
-                margin-top: 2px;
-                font-size: 13px;
-                font-weight: 700;
-                color: #0f172a;
-                word-break: break-all;
-            }
-
-            .cf-field {
-                margin-bottom: 16px;
-            }
-
-            .cf-field label {
-                display: block;
-                font-size: 12px;
-                font-weight: 600;
-                text-transform: uppercase;
-                letter-spacing: 0.04em;
-                color: #475569;
-                margin-bottom: 6px;
-            }
-
-            .cf-input {
-                width: 100%;
-                padding: 10px 12px;
-                border-radius: 8px;
-                border: 1px solid #cbd5e1;
-                background: #ffffff;
-                color: #0f172a;
-                font-family: inherit;
-                font-size: 14px;
-            }
-
-            .cf-input:focus {
-                outline: none;
-                border-color: #2563eb;
-                box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
-            }
-
-            .cf-auth-footer-links {
-                margin-top: 16px;
-                text-align: center;
-            }
-
-            /* Main Portal Layout */
-            .cf-main-container {
-                max-width: 1280px;
-                margin: 0 auto;
-                padding: 28px 24px 64px;
-            }
-
-            .cf-company-hero {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 20px;
-                margin-bottom: 24px;
-            }
-
-            .cf-company-title {
-                margin: 0;
-                font-size: 28px;
-                font-weight: 800;
-                letter-spacing: -0.02em;
-                color: #0f172a;
-            }
-
-            .cf-company-sub {
-                margin: 6px 0 0;
-                font-size: 14px;
-                color: #475569;
-            }
-
-            /* Banners */
-            .cf-banner {
-                padding: 12px 16px;
-                border-radius: 10px;
-                font-size: 13px;
-                font-weight: 500;
-                margin-bottom: 20px;
-                border: 1px solid;
-            }
-
-            .cf-banner-success {
-                background: #ecfdf5;
-                border-color: #a7f3d0;
-                color: #065f46;
-            }
-
-            .cf-banner-error {
-                background: #fef2f2;
-                border-color: #fecaca;
-                color: #991b1b;
-            }
-
-            /* Neutral information: "confirming your payment", "payment cancelled". */
-            .cf-banner-info {
-                background: #eff6ff;
-                border-color: #bfdbfe;
-                color: #1e40af;
-            }
-
-            /* ── Filing flow (src/client/cs01) ── */
-            .cf-task-list {
-                list-style: none;
-                margin: 0 0 20px;
-                padding: 0;
-                border: 1px solid #e2e8f0;
-                border-radius: 12px;
-                overflow: hidden;
-                background: #fff;
-            }
-
-            .cf-task-row {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 16px;
-                padding: 14px 18px;
-                border-bottom: 1px solid #e2e8f0;
-                flex-wrap: wrap;
-            }
-
-            .cf-task-row:last-child { border-bottom: none; }
-            .cf-task-row.is-active { background: #f8fafc; }
-
-            .cf-task-main { display: flex; align-items: flex-start; gap: 12px; }
-
-            .cf-task-number {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 26px;
-                height: 26px;
-                flex: 0 0 26px;
-                border-radius: 999px;
-                background: #e2e8f0;
-                color: #334155;
-                font-size: 13px;
-                font-weight: 700;
-            }
-
-            .cf-task-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: #0f172a; }
-
-            .cf-status-slate { background: #f1f5f9; color: #475569; }
-            .cf-status-amber { background: #fffbeb; color: #92400e; }
-
-            .cf-fieldset {
-                border: none;
-                margin: 0 0 18px;
-                padding: 0;
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-            }
-
-            .cf-legend { font-size: 15px; font-weight: 600; color: #0f172a; margin-bottom: 8px; }
-
-            .cf-radio, .cf-checkbox {
-                display: flex;
-                align-items: flex-start;
-                gap: 10px;
-                font-size: 14px;
-                line-height: 1.6;
-                color: #1e293b;
-                cursor: pointer;
-            }
-
-            .cf-radio input, .cf-checkbox input { margin-top: 3px; flex: 0 0 auto; }
-
-            .cf-field-error { margin: 6px 0 0; font-size: 13px; color: #b91c1c; }
-
-            .cf-subheading { margin: 20px 0 8px; font-size: 16px; font-weight: 600; }
-
-            .cf-bullet-list { margin: 0 0 4px; padding-left: 20px; font-size: 14px; line-height: 1.7; color: #334155; }
-
-            .cf-price-box {
-                margin: 18px 0;
-                padding: 16px 18px;
-                border: 1px solid #e2e8f0;
-                border-radius: 12px;
-                background: #f8fafc;
-            }
-
-            .cf-price-line { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: #0f172a; }
-
-            /* Shared footer (src/client/PortalFooter.jsx) */
-            .cf-footer {
-                margin-top: 40px;
-                border-top: 1px solid #e2e8f0;
-                background: #f8fafc;
-            }
-
-            .cf-footer-inner {
-                max-width: 1280px;
-                margin: 0 auto;
-                padding: 24px 24px 40px;
-                font-size: 13px;
-                color: #475569;
-            }
-
-            .cf-footer-line { margin: 0 0 8px; }
-            .cf-footer-notgov { max-width: 62ch; }
-
-            .cf-footer-nav {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 8px 16px;
-                margin: 12px 0 0;
-            }
-
-            .cf-footer-nav a { color: #2563eb; text-decoration: none; }
-
-            /* KPI Cards (Matches Screenshot Bottom 3 Cards) */
-            .cf-kpi-grid {
-                display: grid;
-                grid-template-columns: repeat(3, 1fr);
-                gap: 16px;
-                margin-bottom: 24px;
-            }
-
-            .cf-kpi-card {
-                background: #ffffff;
-                border: 1px solid #e2e8f0;
-                border-radius: 12px;
-                padding: 22px 24px;
-                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-            }
-
-            .cf-kpi-label {
-                display: block;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.05em;
-                text-transform: uppercase;
-                color: #64748b;
-            }
-
-            .cf-kpi-value {
-                margin-top: 8px;
-                font-size: 26px;
-                font-weight: 800;
-                letter-spacing: -0.02em;
-            }
-
-            .text-blue { color: #2563eb; }
-            .text-emerald { color: #059669; }
-            .text-slate { color: #0f172a; }
-            .text-red { color: #dc2626; }
-
-            .cf-kpi-hint {
-                margin: 6px 0 0;
-                font-size: 12px;
-                color: #64748b;
-            }
-
-            /* Content Cards */
-            .cf-content-stack {
-                display: flex;
-                flex-direction: column;
-                gap: 20px;
-            }
-
-            .cf-two-col {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 20px;
-            }
-
-            .cf-card {
-                background: #ffffff;
-                border: 1px solid #e2e8f0;
-                border-radius: 12px;
-                padding: 24px;
-                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-            }
-
-            .cf-highlight-card {
-                border-color: #bfdbfe;
-                background: linear-gradient(to right, #ffffff, #f8fbff);
-            }
-
-            .cf-card-split {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 16px;
-            }
-
-            .cf-eyebrow {
-                display: block;
-                font-size: 11px;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.06em;
-                margin-bottom: 4px;
-            }
-
-            .cf-card-header {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 12px;
-                padding-bottom: 14px;
-                border-bottom: 1px solid #f1f5f9;
-            }
-
-            .cf-card-title {
-                margin: 0;
-                font-size: 17px;
-                font-weight: 700;
-                color: #0f172a;
-            }
-
-            .cf-card-desc {
-                margin: 4px 0 0;
-                font-size: 13px;
-                color: #475569;
-                line-height: 1.5;
-            }
-
-            /* Status Chips */
-            .cf-status-chip {
-                display: inline-flex;
-                align-items: center;
-                padding: 4px 10px;
-                border-radius: 6px;
-                font-size: 12px;
-                font-weight: 600;
-                white-space: nowrap;
-            }
-
-            .cf-status-green {
-                background: #ecfdf5;
-                color: #047857;
-                border: 1px solid #a7f3d0;
-            }
-
-            .cf-status-blue {
-                background: #eff6ff;
-                color: #1d4ed8;
-                border: 1px solid #bfdbfe;
-            }
-
-            .cf-status-neutral {
-                background: #f1f5f9;
-                color: #475569;
-                border: 1px solid #e2e8f0;
-            }
-
-            /* Definition List */
-            .cf-dl {
-                margin: 14px 0 0;
-            }
-
-            .cf-dl-row {
-                display: flex;
-                justify-content: space-between;
-                gap: 16px;
-                padding: 10px 0;
-                border-bottom: 1px solid #f1f5f9;
-                font-size: 13px;
-            }
-
-            .cf-dl-row:last-child {
-                border-bottom: none;
-            }
-
-            .cf-dl-row dt {
-                color: #64748b;
-                font-weight: 500;
-            }
-
-            .cf-dl-row dd {
-                margin: 0;
-                color: #0f172a;
-                font-weight: 600;
-                text-align: right;
-            }
-
-            /* Email & Officers Preview */
-            .cf-email-box {
-                margin-top: 16px;
-                padding: 14px;
-                border-radius: 10px;
-                background: #f8fafc;
-                border: 1px solid #e2e8f0;
-            }
-
-            .cf-email-box-top {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-            }
-
-            .cf-email-val {
-                margin: 4px 0 0;
-                font-size: 14px;
-                font-weight: 600;
-                color: #0f172a;
-            }
-
-            .cf-inline-form {
-                margin-top: 8px;
-                display: flex;
-                gap: 8px;
-            }
-
-            .cf-mini-msg {
-                margin: 8px 0 0;
-                font-size: 12px;
-                font-weight: 600;
-            }
-
-            .cf-officers-preview {
-                margin-top: 18px;
-            }
-
-            .cf-officer-list {
-                list-style: none;
-                padding: 0;
-                margin: 0;
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-            }
-
-            .cf-officer-item {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                padding: 10px 12px;
-                border-radius: 8px;
-                border: 1px solid #e2e8f0;
-                background: #ffffff;
-                font-size: 13px;
-            }
-
-            .cf-officer-item strong {
-                display: block;
-                color: #0f172a;
-            }
-
-            .cf-officer-item span {
-                font-size: 12px;
-                color: #64748b;
-            }
-
-            /* Preparation Workflow Steps */
-            .cf-step-header {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 16px;
-            }
-
-            .cf-step-title-group {
-                display: flex;
-                align-items: flex-start;
-                gap: 14px;
-            }
-
-            .cf-step-badge {
-                width: 30px;
-                height: 30px;
-                border-radius: 8px;
-                background: #2563eb;
-                color: #ffffff;
-                font-size: 14px;
-                font-weight: 700;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                flex-shrink: 0;
-            }
-
-            .cf-step-badge.done {
-                background: #059669;
-            }
-
-            .cf-veriff-list {
-                margin-top: 16px;
-                padding-top: 16px;
-                border-top: 1px solid #f1f5f9;
-                display: flex;
-                flex-direction: column;
-                gap: 10px;
-            }
-
-            .cf-veriff-row {
-                display: flex;
-                flex-wrap: wrap;
-                align-items: center;
-                justify-content: space-between;
-                gap: 12px;
-                padding: 12px 14px;
-                border-radius: 8px;
-                border: 1px solid #e2e8f0;
-                background: #f8fafc;
-            }
-
-            .cf-veriff-name {
-                font-size: 14px;
-                font-weight: 700;
-                color: #0f172a;
-            }
-
-            .cf-veriff-sub {
-                font-size: 12px;
-                color: #64748b;
-                margin-top: 2px;
-            }
-
-            .cf-review-grid {
-                margin-top: 18px;
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 14px;
-                padding: 16px;
-                border-radius: 10px;
-                background: #f8fafc;
-                border: 1px solid #e2e8f0;
-            }
-
-            .cf-review-item p {
-                margin: 4px 0 0;
-                font-size: 13px;
-                font-weight: 600;
-                color: #0f172a;
-            }
-
-            .cf-checkbox-box {
-                margin-top: 18px;
-                display: flex;
-                align-items: flex-start;
-                gap: 10px;
-                padding: 14px;
-                border-radius: 10px;
-                border: 1px solid #bfdbfe;
-                background: #eff6ff;
-                font-size: 13px;
-                line-height: 1.5;
-                color: #1e3a8a;
-                cursor: pointer;
-            }
-
-            .cf-checkbox-box input {
-                margin-top: 3px;
-                accent-color: #2563eb;
-            }
-
-            .cf-submit-bar {
-                margin-top: 18px;
-                display: flex;
-                justify-content: flex-end;
-            }
-
-            /* Data Tables */
-            .cf-table-wrap {
-                margin-top: 16px;
-                overflow-x: auto;
-            }
-
-            .cf-table {
-                width: 100%;
-                border-collapse: collapse;
-                text-align: left;
-                font-size: 13px;
-            }
-
-            .cf-table th {
-                padding: 11px 14px;
-                background: #f8fafc;
-                border-bottom: 1px solid #e2e8f0;
-                font-size: 11px;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.05em;
-                color: #64748b;
-            }
-
-            .cf-table td {
-                padding: 12px 14px;
-                border-bottom: 1px solid #f1f5f9;
-                color: #334155;
-            }
-
-            .cf-table tr:hover td {
-                background: #f8fafc;
-            }
-
-            .cf-muted-text {
-                font-size: 13px;
-                color: #64748b;
-            }
-
-            @media (max-width: 900px) {
-                .cf-kpi-grid {
-                    grid-template-columns: 1fr;
-                }
-                .cf-two-col, .cf-review-grid {
-                    grid-template-columns: 1fr;
-                }
-            }
-        `}</style>
-    );
-}
