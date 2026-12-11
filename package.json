@@ -28,6 +28,7 @@
     "recharts": "^3.9.0",
     "redux": "^5.0.1",
     "redux-thunk": "^3.1.0",
+    "stripe": "^23.3.0",
     "supabase": "^2.107.0",
     "vite-plugin-pwa": "^1.1.0",
     "xlsx": "^0.18.5",

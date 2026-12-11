@@ -17,6 +17,7 @@ import { isNotFound, chGet, CompaniesHouseError } from './_lib/ch.js';
 import { requireUser } from './_lib/auth.js';
 import { allowMethods, fail, handleError, HttpError, readJson, sendJson } from './_lib/http.js';
 import { enforceRateLimit } from './_lib/rateLimit.js';
+import { siteUrl, stripeClient } from './_lib/stripe.js';
 import { supabaseAdmin } from './_lib/supabaseAdmin.js';
 import { COMPANY_NUMBER_PATTERN, normaliseCompanyNumber } from '../src/lib/companyNumber.js';
 import { SERVICE_TOTAL_GBP, splitTotal } from '../src/lib/pricing.js';
@@ -36,6 +37,8 @@ export default async function handler(req, res) {
                 return await handleClaim(req, res);
             case 'profile':
                 return await handleProfile(req, res);
+            case 'checkout':
+                return await handleCheckout(req, res);
             default:
                 return fail(res, 404, 'unknown_action', 'That request is not supported.');
         }
@@ -164,7 +167,11 @@ async function handleProfile(req, res) {
         fetchOptional(`company/${companyNumber}/filing-history`),
     ]);
 
-    const [filings, total] = await Promise.all([readLegacyFilings(companyNumber), readPublishedTotal()]);
+    const [filings, total, orders] = await Promise.all([
+        readLegacyFilings(companyNumber),
+        readPublishedTotal(),
+        readOrders(companyNumber, user.email),
+    ]);
 
     return sendJson(res, 200, {
         ok: true,
@@ -174,12 +181,13 @@ async function handleProfile(req, res) {
         pscs: pickPscs(pscs),
         filingHistory: pickConfirmationStatements(filingHistory),
         // Transitional: the rows this site itself recorded before the order model
-        // existed. Phase 1B replaces this with `orders`.
+        // existed. Phase 2 reads `orders.filing_status` instead.
         filings,
         price: splitTotal(total),
         eligibility: assessEligibility(company),
-        // Filled in by Phase 1B, when public.cs01_orders exists.
-        orders: [],
+        // The caller's own orders for this company. This is the only thing the UI
+        // treats as proof of payment.
+        orders,
     });
 }
 
@@ -247,6 +255,189 @@ async function readLegacyFilings(companyNumber) {
         console.warn('[portal] confirmation_statements read failed:', error?.message || error);
         return [];
     }
+}
+
+/**
+ * The caller's orders for a company. The raw rejection reason is staff-only and never
+ * leaves the server; Phase 2 maps known reasons to a message instead.
+ */
+async function readOrders(companyNumber, email) {
+    try {
+        const { data, error } = await supabaseAdmin()
+            .from('cs01_orders')
+            .select(
+                'id,company_number,confirmation_date,amount_total_pence,payment_status,filing_status,filing_reference,filing_mode,created_at,paid_at,submitted_at,decided_at'
+            )
+            .eq('company_number', companyNumber)
+            .ilike('email', email)
+            .order('created_at', { ascending: false })
+            .limit(20);
+
+        if (error) throw new Error(error.message);
+        return Array.isArray(data) ? data : [];
+    } catch (error) {
+        // The cs01_orders migration may not be applied yet; the portal still works.
+        console.warn('[portal] cs01_orders read failed:', error?.message || error);
+        return [];
+    }
+}
+
+// ─────────────────────────────── checkout ───────────────────────────────
+
+/**
+ * Start a Stripe Checkout Session for this company's next confirmation statement.
+ *
+ * The price is read here, never from the request: the body may name a company and
+ * nothing else. Any `amount` a caller sends is ignored, because it is never read.
+ */
+async function handleCheckout(req, res) {
+    if (!allowMethods(req, res, ['POST'])) return;
+    enforceRateLimit(req, res, { route: 'portal-checkout', limit: 10 });
+
+    const user = await requireUser(req);
+    const body = await readJson(req);
+    const companyNumber = normaliseCompanyNumber(body?.company_number);
+
+    if (!COMPANY_NUMBER_PATTERN.test(companyNumber)) {
+        throw new HttpError(400, 'invalid_company_number', 'Enter a company number of 8 characters.');
+    }
+
+    await assertClaimed(companyNumber, user.email);
+
+    const company = await fetchCompany(companyNumber);
+    const eligibility = assessEligibility(company);
+    if (!eligibility.eligible) {
+        throw new HttpError(
+            409,
+            'not_eligible',
+            eligibility.reasons[0] || 'This company cannot be filed through this service.'
+        );
+    }
+
+    const confirmationDate = company?.confirmation_statement?.next_made_up_to;
+    if (!confirmationDate) {
+        throw new HttpError(
+            409,
+            'no_confirmation_date',
+            'Companies House has not given a confirmation date for this company yet.'
+        );
+    }
+
+    const price = splitTotal(await readPublishedTotal());
+
+    const existing = await findPaidOrder(companyNumber, confirmationDate);
+    if (existing) {
+        throw new HttpError(
+            409,
+            'already_paid',
+            'This confirmation statement has already been paid for. Open the filing to continue.'
+        );
+    }
+
+    const orderId = await createPendingOrder({
+        company_number: companyNumber,
+        email: user.email,
+        confirmation_date: confirmationDate,
+        amount_total_pence: Math.round(price.total * 100),
+        statutory_fee_pence: Math.round(price.statutory * 100),
+        service_fee_pence: Math.round(price.service * 100),
+    });
+
+    const session = await createCheckoutSession({
+        req,
+        orderId,
+        company,
+        companyNumber,
+        price,
+        email: user.email,
+    });
+
+    const { error: saveError } = await supabaseAdmin()
+        .from('cs01_orders')
+        .update({ stripe_session_id: session.id })
+        .eq('id', orderId);
+
+    if (saveError) {
+        console.error('[portal] could not attach the Stripe session to the order:', saveError.message);
+    }
+    if (!session.url) {
+        throw new HttpError(502, 'stripe_unavailable', 'We could not open the payment page. Please try again.', {
+            detail: `session ${session.id} has no url`,
+        });
+    }
+
+    return sendJson(res, 200, { ok: true, url: session.url, order_id: orderId });
+}
+
+async function createCheckoutSession({ req, orderId, company, companyNumber, price, email }) {
+    const base = siteUrl(req);
+    const successUrl = `${base}/client?company_number=${encodeURIComponent(
+        companyNumber
+    )}&payment=success&session_id={CHECKOUT_SESSION_ID}`;
+    const cancelUrl = `${base}/client?company_number=${encodeURIComponent(
+        companyNumber
+    )}&payment=cancelled`;
+
+    try {
+        return await stripeClient().checkout.sessions.create({
+            mode: 'payment',
+            currency: 'gbp',
+            customer_email: email,
+            client_reference_id: orderId,
+            metadata: { order_id: orderId, company_number: companyNumber },
+            line_items: [
+                {
+                    quantity: 1,
+                    price_data: {
+                        currency: 'gbp',
+                        unit_amount: Math.round(price.total * 100),
+                        product_data: {
+                            name: `Confirmation statement filing: ${company.company_name} (${companyNumber})`,
+                        },
+                    },
+                },
+            ],
+            success_url: successUrl,
+            cancel_url: cancelUrl,
+        });
+    } catch (error) {
+        console.error('[portal] Stripe session creation failed:', error?.message || error);
+        throw new HttpError(
+            502,
+            'stripe_unavailable',
+            'We could not open the payment page. Please try again in a moment.'
+        );
+    }
+}
+
+async function createPendingOrder(row) {
+    const { data, error } = await supabaseAdmin()
+        .from('cs01_orders')
+        .insert([row])
+        .select('id')
+        .single();
+
+    if (error || !data?.id) {
+        console.error('[portal] order insert failed:', error?.message || 'no row returned');
+        throw new HttpError(500, 'server_error', 'We could not start the payment. Please try again.');
+    }
+    return data.id;
+}
+
+/** An existing paid order for this statement that has not been rejected. */
+async function findPaidOrder(companyNumber, confirmationDate) {
+    const { data, error } = await supabaseAdmin()
+        .from('cs01_orders')
+        .select('id,payment_status,filing_status')
+        .eq('company_number', companyNumber)
+        .eq('confirmation_date', confirmationDate)
+        .eq('payment_status', 'paid');
+
+    if (error) {
+        console.error('[portal] order lookup failed:', error.message);
+        throw new HttpError(500, 'server_error', 'We could not check your order. Please try again.');
+    }
+    return (data || []).find((order) => order.filing_status !== 'rejected') || null;
 }
 
 // ─────────────────────────────── shaping ───────────────────────────────

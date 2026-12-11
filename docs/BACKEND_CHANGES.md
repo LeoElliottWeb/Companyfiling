@@ -78,7 +78,56 @@ their values and nothing reads them. Removing it is a later, deliberate migratio
 
 ---
 
-## 2. Endpoints in this repository
+## 2. Payments (Phase 1B)
+
+### 2.1 The order table has to exist first
+
+Apply `supabase/migrations/20261211120000_cs01_orders.sql` **before** deploying the
+Phase 1B code. It creates `public.cs01_orders` with RLS on and no policies, so only the
+service role can touch it. Until it exists, `?action=checkout` returns a 500 and
+`?action=profile` returns `orders: []` (the portal still loads).
+
+### 2.2 Checkout is created on the server
+
+`POST /api/portal?action=checkout` with `{ "company_number": "…" }`:
+
+- reads the price from `charges` (never from the request),
+- refuses a company that is not eligible, or has no confirmation date, or has an
+  already-paid order for that statement (409 `already_paid`),
+- inserts a `pending` order, creates the Checkout Session, stores `stripe_session_id`
+  and returns `{ url }`.
+
+`create-stripe-checkout` is **no longer called**. Leave it deployed until you are
+confident nothing else uses it, then delete it.
+
+### 2.3 The webhook is the only thing that can mark an order paid
+
+Create the endpoint in the Stripe dashboard:
+
+- URL: `https://www.companyfiling.online/api/stripe-webhook`
+- Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+  `checkout.session.expired`, `charge.refunded`
+- Copy the signing secret into `STRIPE_WEBHOOK_SECRET`.
+
+The handler verifies the signature against the raw body, then moves the order from
+`pending` to `paid` with a conditional update. The `transactions` row the admin revenue
+figures use is written **only** when that update changes a row, so a duplicated event
+cannot double-count a payment. A bad signature gets a 400 and changes nothing.
+
+### 2.4 Local testing
+
+```bash
+stripe login
+stripe listen --forward-to localhost:3000/api/stripe-webhook
+```
+
+Use test card `4242 4242 4242 4242`, any future expiry, any CVC. To reach the Vite dev
+server on another port, forward to that port instead (`--forward-to localhost:5173/...`
+works only if the function is served; use `vercel dev` for the API locally).
+
+---
+
+## 3. Endpoints in this repository
 
 | Endpoint | Purpose | Auth |
 | --- | --- | --- |
@@ -93,23 +142,23 @@ proxy (`vite.config.js`). It is no longer in the bundle.
 
 ---
 
-## 3. Edge Functions
+## 4. Edge Functions
 
-- **`create-stripe-checkout`**: still called by the client in Phase 1A. Phase 1B replaces
-  it with a server-created Checkout Session and stops calling it; the function can be
-  left deployed until then.
+- **`create-stripe-checkout`**: no longer called (Phase 1B). Safe to delete once you
+  have confirmed nothing else uses it.
 - **`send-password-notification`**: no longer called from anywhere in this repo (the
-  password flows are gone). It can be deleted once you are sure nothing else uses it.
+  password flows are gone). Safe to delete.
 - **`create-veriff-session`**: still called by the client, but the Veriff UI is hidden
   unless `BUSINESS.capabilities.veriffIdv && BUSINESS.acsp.registered`. Phase 2 removes
   the flow.
-- **`file-confirmation-statement`**: unchanged in Phase 1A. Phase 2 requires new optional
-  fields (`authentication_code`, `registered_email_address`, `lawful_purpose_statement`,
-  `directors[].personal_code`, `order_id`, and `amount_paid` taken from the order).
+- **`file-confirmation-statement`**: unchanged in Phase 1A/1B. Phase 2 requires new
+  optional fields (`authentication_code`, `registered_email_address`,
+  `lawful_purpose_statement`, `directors[].personal_code`, `order_id`, and `amount_paid`
+  taken from the order).
 
 ---
 
-## 4. Environment variables
+## 5. Environment variables
 
 Server (Vercel → Project → Settings → Environment Variables):
 
@@ -118,6 +167,9 @@ Server (Vercel → Project → Settings → Environment Variables):
 | `SUPABASE_URL` | `api/_lib/supabaseAdmin.js` |
 | `SUPABASE_SERVICE_ROLE_KEY` | `api/_lib/supabaseAdmin.js` (no anon fallback any more) |
 | `COMPANIES_HOUSE_API_KEY` | `api/_lib/ch.js`, `api/start-filing.js`, Vite dev proxy |
+| `STRIPE_SECRET_KEY` | `api/_lib/stripe.js` (checkout sessions) |
+| `STRIPE_WEBHOOK_SECRET` | `api/stripe-webhook.js` (signature verification) |
+| `SITE_URL` | optional: the public origin used in Checkout return URLs. Defaults to the request origin, then `https://www.companyfiling.online` |
 | `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `ADMIN_EMAIL` | `api/company-inquiry.js` |
 
 Build-time, public (these end up in the bundle and that is fine — they are publishable):
@@ -132,16 +184,18 @@ on this build instead of failing silently.
 
 ---
 
-## 5. Transitional behaviour, removed later
+## 6. Transitional behaviour, removed later
 
-Until the next two phases land, the **browser** still talks to PostgREST directly in
-three places. All three disappear before Row Level Security is switched on (Phase 1C),
-which is why that migration must be applied last.
+Until Phase 2 lands, the **browser** still writes to one PostgREST table directly.
+That write disappears before Row Level Security is switched on (Phase 1C), which is why
+that migration must be applied last.
 
 | Call | Where | Removed by |
 | --- | --- | --- |
-| `charges`, `cost`, `transactions` (recording a payment) | `src/ClientApp.jsx` payment-return effect | Phase 1B (Stripe webhook) |
 | `director_verifications` insert | `src/ClientApp.jsx` Veriff callback | Phase 2 (Veriff flow hidden and removed) |
 
-**Do not enable RLS on `charges`, `cost`, `transactions` or `director_verifications`
-until those phases are deployed.**
+Phase 1B removed the old payment writes: nothing in the browser reads `charges`, `cost`
+or writes `transactions` any more.
+
+**Do not enable RLS on `director_verifications` until Phase 2 is deployed.** `cs01_orders`
+is already locked down by its own migration.

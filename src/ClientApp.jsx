@@ -1,6 +1,7 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
 import { normaliseCompanyNumber } from './lib/companyNumber.js';
+import { hasPaidOrder, pickCurrentOrder } from './lib/orders.js';
 import {
     getAccessToken,
     supabase,
@@ -20,7 +21,6 @@ const PORTAL_API = '/api/portal';
 // /api/portal?action=file; until then their contracts must not change.
 const edgeFunction = (name) => `${supabaseUrl}/functions/v1/${name}`;
 const VERIFF_SESSION_URL = import.meta.env.VITE_VERIFF_SESSION_URL || edgeFunction('create-veriff-session');
-const STRIPE_CHECKOUT_URL = import.meta.env.VITE_STRIPE_CHECKOUT_URL || edgeFunction('create-stripe-checkout');
 const FILE_CS01_URL = import.meta.env.VITE_FILE_CS01_URL || edgeFunction('file-confirmation-statement');
 
 // Read company_number, email, and payment return status from URL query parameters
@@ -33,6 +33,16 @@ function getUrlParams() {
     const email = (params.get('email') || '').trim().toLowerCase();
     const paymentStatus = (params.get('payment') || '').trim().toLowerCase();
     return { companyNumber, email, paymentStatus };
+}
+
+/** Drop the Stripe return parameters once they have served their purpose. */
+function clearPaymentQuery() {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('payment') && !url.searchParams.has('session_id')) return;
+    url.searchParams.delete('payment');
+    url.searchParams.delete('session_id');
+    window.history.replaceState({}, '', url.toString());
 }
 
 // Reusable Brand Logo matching companyfiling.online
@@ -102,6 +112,7 @@ export default function ClientApp() {
     const [chProfile, setChProfile] = useState(null);
     const [directors, setDirectors] = useState([]);
     const [filingHistory, setFilingHistory] = useState([]);
+    const [orders, setOrders] = useState([]);
     const [serviceFee, setServiceFee] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
@@ -138,27 +149,13 @@ export default function ClientApp() {
     const [cs01FilingLoading, setCs01FilingLoading] = useState(false);
     const [cs01FilingMessage, setCs01FilingMessage] = useState(null);
 
-    // Filing approval & Stripe payment state
+    // Filing approval & Stripe payment state.
+    // Nothing here is seeded from the URL. The return trip can only start a poll; a
+    // payment counts when an order says so, never when a query string says so.
     const [showFilingSteps, setShowFilingSteps] = useState(false);
     const [paymentLoading, setPaymentLoading] = useState(false);
-    const [paymentMessage, setPaymentMessage] = useState(() => {
-        const { paymentStatus } = getUrlParams();
-        if (paymentStatus === 'success') {
-            return {
-                type: 'success',
-                text: 'Payment received! Thank you—your confirmation statement filing is now moving to the next step.',
-            };
-        }
-        if (paymentStatus === 'cancelled') {
-            return {
-                type: 'error',
-                text: 'Payment was cancelled. You can complete payment below whenever you are ready.',
-            };
-        }
-        return null;
-    });
-    const [paymentCompleted, setPaymentCompleted] = useState(() => getUrlParams().paymentStatus === 'success');
-    const transactionRecordedRef = useRef(false);
+    const [paymentMessage, setPaymentMessage] = useState(null);
+    const [paymentReturn, setPaymentReturn] = useState(() => getUrlParams().paymentStatus);
 
     // Account view state: the account email changes through Supabase, which emails a
     // confirmation link to both addresses, so an address can never be taken silently.
@@ -205,7 +202,9 @@ export default function ClientApp() {
     const alreadyApproved = filingHistory.some(
         (item) => (item.status || '').toLowerCase() === 'approved'
     );
-    const isPaid = paymentCompleted || Boolean(latestFiling?.amount_paid && Number(latestFiling.amount_paid) > 0);
+    // Payment is proven by an order row from the server, and by nothing else.
+    const currentOrder = pickCurrentOrder(orders, chProfile);
+    const isPaid = currentOrder?.payment_status === 'paid';
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
     const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
     const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
@@ -221,72 +220,6 @@ export default function ClientApp() {
             }
         };
     }, []);
-
-    // ─── Record payment into `transactions` table when returning from Stripe ───
-    useEffect(() => {
-        if (!clientSession?.company_number) return;
-        if (urlParams.paymentStatus !== 'success') return;
-        if (transactionRecordedRef.current) return;
-
-        transactionRecordedRef.current = true;
-
-        const recordTransaction = async () => {
-            try {
-                const [chargeRes, costRes] = await Promise.all([
-                    fetch(
-                        `${supabaseUrl}/rest/v1/charges?description=ilike.*confirmation*statement*&select=fee&limit=1`,
-                        { method: 'GET', headers: supabaseHeaders }
-                    ),
-                    fetch(
-                        `${supabaseUrl}/rest/v1/cost?description=ilike.*confirmation*statement*&select=charge&limit=1`,
-                        { method: 'GET', headers: supabaseHeaders }
-                    ),
-                ]);
-
-                let totalCharged = 75;
-                if (chargeRes.ok) {
-                    const chargeData = await chargeRes.json();
-                    if (Array.isArray(chargeData) && chargeData.length > 0 && chargeData[0].fee !== null) {
-                        totalCharged = Number(chargeData[0].fee);
-                    }
-                }
-
-                let costValue = 0;
-                if (costRes.ok) {
-                    const costData = await costRes.json();
-                    if (Array.isArray(costData) && costData.length > 0 && costData[0].charge !== null) {
-                        costValue = Number(costData[0].charge);
-                    }
-                }
-
-                const insertRes = await fetch(`${supabaseUrl}/rest/v1/transactions`, {
-                    method: 'POST',
-                    headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                    body: JSON.stringify({
-                        trndate: new Date().toISOString(),
-                        company_number: normaliseCompanyNumber(clientSession.company_number),
-                        total_charged: totalCharged,
-                        cost: costValue,
-                    }),
-                });
-
-                if (!insertRes.ok) {
-                    const errText = await insertRes.text();
-                    throw new Error(`Could not record transaction (${insertRes.status}): ${errText}`);
-                }
-
-                if (typeof window !== 'undefined') {
-                    const cleanUrl = new URL(window.location.href);
-                    cleanUrl.searchParams.delete('payment');
-                    window.history.replaceState({}, '', cleanUrl.toString());
-                }
-            } catch (err) {
-                console.error('[Record Transaction Error]', err);
-            }
-        };
-
-        recordTransaction();
-    }, [clientSession?.company_number, urlParams.paymentStatus]);
 
     // ─── Session bootstrap: Supabase owns sign-in, so ask it who is here ───
     useEffect(() => {
@@ -388,6 +321,7 @@ export default function ClientApp() {
                 }))
             );
             setFilingHistory(Array.isArray(data.filings) ? data.filings : []);
+            setOrders(Array.isArray(data.orders) ? data.orders : []);
             setServiceFee(data.price?.total ?? null);
             setCompanyRecord(
                 data.company
@@ -399,9 +333,11 @@ export default function ClientApp() {
                       }
                     : null
             );
+            return data;
         } catch (err) {
             console.error('[Load Client Data Error]', err);
             setError(err.message || 'We could not load your company details.');
+            return null;
         } finally {
             setLoading(false);
         }
@@ -744,7 +680,9 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Step 1: Process Payment with Stripe ───
+    // ─── Step 1: start Stripe Checkout ───
+    // The request names the company and nothing else. The server reads the price, keeps
+    // the order, and returns the Checkout URL; this page never sees or sends an amount.
     const handleStripePayment = async () => {
         if (!displayCompanyNumber) return;
 
@@ -752,43 +690,36 @@ export default function ClientApp() {
         setPaymentMessage(null);
 
         try {
-            const feeToCharge = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
-            const currentUrl = window.location.origin + window.location.pathname;
-            const queryBase = `?company_number=${encodeURIComponent(displayCompanyNumber)}&email=${encodeURIComponent(
-                companyRecord?.email || clientSession?.email || ''
-            )}`;
+            const token = await getAccessToken();
+            if (!token) {
+                throw new Error('Your session has expired. Please sign in again.');
+            }
 
-            const res = await fetch(STRIPE_CHECKOUT_URL, {
+            const res = await fetch(`${PORTAL_API}?action=checkout`, {
                 method: 'POST',
-                headers: supabaseHeaders,
-                body: JSON.stringify({
-                    company_number: displayCompanyNumber,
-                    company_name: displayCompanyName,
-                    email: companyRecord?.email || clientSession?.email || '',
-                    description: 'Confirmation statement filing',
-                    amount: feeToCharge,
-                    currency: 'gbp',
-                    success_url: `${currentUrl}${queryBase}&payment=success`,
-                    cancel_url: `${currentUrl}${queryBase}&payment=cancelled`,
-                }),
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ company_number: displayCompanyNumber }),
             });
+            const data = await res.json().catch(() => ({}));
 
             if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(`Unable to start Stripe checkout (${res.status}): ${errText}`);
+                throw new Error(
+                    data?.error?.message || 'We could not start the payment. Please try again.'
+                );
+            }
+            if (!data?.url) {
+                throw new Error('We could not open the payment page. Please try again.');
             }
 
-            const data = await res.json();
-            if (data?.url) {
-                window.location.href = data.url;
-            } else {
-                throw new Error('Stripe checkout URL was not returned by the server.');
-            }
+            window.location.href = data.url;
         } catch (err) {
             console.error('[Stripe Checkout Error]', err);
             setPaymentMessage({
                 type: 'error',
-                text: err.message || 'Could not start Stripe payment. Please try again.',
+                text: err.message || 'We could not start the payment. Please try again.',
             });
         } finally {
             setPaymentLoading(false);
@@ -865,6 +796,81 @@ export default function ClientApp() {
         setEmailMessage(null);
         setEmailDraft('');
     };
+
+    // ─── Returning from Stripe ───
+    // The query string is only a hint that a checkout was attempted. We poll the order
+    // until the webhook has marked it paid, so editing the address bar cannot unlock
+    // the filing and a slow webhook does not look like a failed payment.
+    // Declared after loadClientData: it lists that callback in its dependencies.
+    useEffect(() => {
+        if (paymentReturn === 'cancelled') {
+            setPaymentMessage({ type: 'info', text: 'Payment cancelled. Nothing was charged.' });
+            return undefined;
+        }
+        if (paymentReturn !== 'success' || !session || !companyNumber) return undefined;
+
+        let cancelled = false;
+
+        const confirmPayment = async () => {
+            setPaymentMessage({
+                type: 'info',
+                text: 'Confirming your payment… This usually takes a few seconds.',
+            });
+
+            // About two and a half minutes of checking: fast at first, then slower.
+            const schedule = [...Array(15).fill(2000), ...Array(9).fill(10_000)];
+
+            for (let attempt = 0; attempt < schedule.length; attempt += 1) {
+                if (cancelled) return;
+
+                const profile = await loadClientData(companyNumber);
+                if (cancelled) return;
+
+                if (hasPaidOrder(profile)) {
+                    setPaymentMessage({
+                        type: 'success',
+                        text: 'Payment confirmed. Thank you — your filing is ready to submit.',
+                    });
+                    setPaymentReturn('');
+                    clearPaymentQuery();
+                    return;
+                }
+
+                await new Promise((resolve) => setTimeout(resolve, schedule[attempt]));
+            }
+
+            if (cancelled) return;
+            setPaymentMessage({
+                type: 'info',
+                text: "We haven't received confirmation from Stripe yet. This page will update automatically; you won't be charged twice.",
+            });
+
+            // Keep checking quietly, so the promise above stays true.
+            for (let attempt = 0; attempt < 30 && !cancelled; attempt += 1) {
+                await new Promise((resolve) => setTimeout(resolve, 20_000));
+                if (cancelled) return;
+
+                const profile = await loadClientData(companyNumber);
+                if (cancelled) return;
+
+                if (hasPaidOrder(profile)) {
+                    setPaymentMessage({
+                        type: 'success',
+                        text: 'Payment confirmed. Thank you — your filing is ready to submit.',
+                    });
+                    setPaymentReturn('');
+                    clearPaymentQuery();
+                    return;
+                }
+            }
+        };
+
+        confirmPayment();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [paymentReturn, session, companyNumber, loadClientData]);
 
     // =========================================================================
     // AUTHENTICATION GATE UI (MATCHES CLEAN LIGHT SAAS DESIGN)
@@ -1101,7 +1107,17 @@ export default function ClientApp() {
                     </div>
                 )}
                 {paymentMessage && (
-                    <div className={`cf-banner ${paymentMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                    <div
+                        className={`cf-banner ${
+                            paymentMessage.type === 'success'
+                                ? 'cf-banner-success'
+                                : paymentMessage.type === 'info'
+                                  ? 'cf-banner-info'
+                                  : 'cf-banner-error'
+                        }`}
+                        role="status"
+                        aria-live="polite"
+                    >
                         {paymentMessage.text}
                     </div>
                 )}
@@ -2057,6 +2073,13 @@ function PortalStyles() {
                 background: #fef2f2;
                 border-color: #fecaca;
                 color: #991b1b;
+            }
+
+            /* Neutral information: "confirming your payment", "payment cancelled". */
+            .cf-banner-info {
+                background: #eff6ff;
+                border-color: #bfdbfe;
+                color: #1e40af;
             }
 
             /* KPI Cards (Matches Screenshot Bottom 3 Cards) */

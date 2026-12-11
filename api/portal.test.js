@@ -1,10 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockRequest, createMockResponse } from './_lib/testUtils.js';
 
-const mocks = vi.hoisted(() => ({ requireUser: vi.fn(), chGet: vi.fn(), from: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+    requireUser: vi.fn(),
+    chGet: vi.fn(),
+    from: vi.fn(),
+    createSession: vi.fn(),
+}));
 
 vi.mock('./_lib/auth.js', () => ({ requireUser: mocks.requireUser }));
 vi.mock('./_lib/supabaseAdmin.js', () => ({ supabaseAdmin: () => ({ from: mocks.from }) }));
+vi.mock('./_lib/stripe.js', () => ({
+    stripeClient: () => ({ checkout: { sessions: { create: mocks.createSession } } }),
+    siteUrl: () => 'https://www.example.test',
+}));
 vi.mock('./_lib/ch.js', () => ({
     chGet: mocks.chGet,
     isNotFound: (error) => error?.status === 404,
@@ -34,18 +43,28 @@ const ACTIVE_LTD = {
 /** Supabase stub: `from(table)` returns a chainable builder over the configured result. */
 function stubSupabase(tables = {}) {
     const inserts = [];
+    const updates = [];
     mocks.from.mockImplementation((table) => {
         const config = tables[table] ?? { data: [], error: null };
         const builder = {
             select: () => builder,
             insert: (rows) => {
                 inserts.push({ table, rows });
-                return Promise.resolve({ error: config.insertError ?? null });
+                return builder;
+            },
+            update: (patch) => {
+                updates.push({ table, patch });
+                return builder;
             },
             eq: () => builder,
             ilike: () => builder,
             order: () => builder,
             limit: () => builder,
+            single: () =>
+                Promise.resolve({
+                    data: config.single ?? { id: 'order-1' },
+                    error: config.error ?? null,
+                }),
             maybeSingle: () =>
                 Promise.resolve({ data: config.data?.[0] ?? null, error: config.error ?? null }),
             then: (resolve, reject) =>
@@ -56,7 +75,7 @@ function stubSupabase(tables = {}) {
         };
         return builder;
     });
-    return { inserts };
+    return { inserts, updates };
 }
 
 function call({ action, method = 'GET', query = {}, body, headers = {} } = {}) {
@@ -74,6 +93,7 @@ beforeEach(() => {
     mocks.requireUser.mockReset();
     mocks.chGet.mockReset();
     mocks.from.mockReset();
+    mocks.createSession.mockReset();
     resetRateLimits();
 
     mocks.requireUser.mockResolvedValue({ id: 'user-1', email: 'director@example.com', token: 'jwt' });
@@ -278,6 +298,121 @@ describe('portal profile', () => {
         // The caller sees their own address once, and no scraped lead address anywhere.
         expect(JSON.stringify(res.body).match(/director@example\.com/g)).toHaveLength(1);
         expect(res.body.company.email).toBeUndefined();
+    });
+});
+
+describe('portal checkout', () => {
+    const checkoutBody = JSON.stringify({ company_number: '12345678', amount: 1 });
+
+    beforeEach(() => {
+        mocks.createSession.mockResolvedValue({
+            id: 'cs_test_123',
+            url: 'https://checkout.stripe.test/cs_test_123',
+        });
+    });
+
+    it('charges the server-side price and ignores any amount in the body', async () => {
+        const { inserts } = stubSupabase({
+            users: { data: [{ id: 1 }] },
+            charges: { data: [{ fee: 75 }] },
+            cs01_orders: { data: [], single: { id: 'order-42' } },
+        });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body).toEqual({
+            ok: true,
+            url: 'https://checkout.stripe.test/cs_test_123',
+            order_id: 'order-42',
+        });
+
+        // The order is frozen at the price the server read, in pence.
+        expect(inserts).toHaveLength(1);
+        expect(inserts[0].table).toBe('cs01_orders');
+        expect(inserts[0].rows[0]).toMatchObject({
+            company_number: '12345678',
+            email: 'director@example.com',
+            confirmation_date: '2027-01-01',
+            amount_total_pence: 7500,
+            statutory_fee_pence: 5000,
+            service_fee_pence: 2500,
+        });
+
+        const sessionArgs = mocks.createSession.mock.calls[0][0];
+        expect(sessionArgs.mode).toBe('payment');
+        expect(sessionArgs.currency).toBe('gbp');
+        expect(sessionArgs.line_items).toHaveLength(1);
+        // £75, not the £0.01 the caller asked for.
+        expect(sessionArgs.line_items[0].price_data.unit_amount).toBe(7500);
+        expect(sessionArgs.line_items[0].price_data.product_data.name).toContain('12345678');
+        expect(sessionArgs.client_reference_id).toBe('order-42');
+        expect(sessionArgs.metadata).toEqual({ order_id: 'order-42', company_number: '12345678' });
+        expect(sessionArgs.success_url).toContain('/client?company_number=12345678&payment=success');
+        expect(sessionArgs.success_url).toContain('{CHECKOUT_SESSION_ID}');
+        expect(sessionArgs.cancel_url).toContain('payment=cancelled');
+    });
+
+    it('refuses a second payment for a statement that is already paid', async () => {
+        stubSupabase({
+            users: { data: [{ id: 1 }] },
+            charges: { data: [{ fee: 75 }] },
+            cs01_orders: {
+                data: [{ id: 'order-existing', payment_status: 'paid', filing_status: 'not_submitted' }],
+            },
+        });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body.error.code).toBe('already_paid');
+        expect(mocks.createSession).not.toHaveBeenCalled();
+    });
+
+    it('allows a new payment when the paid order was rejected', async () => {
+        stubSupabase({
+            users: { data: [{ id: 1 }] },
+            charges: { data: [{ fee: 75 }] },
+            cs01_orders: {
+                data: [{ id: 'order-old', payment_status: 'paid', filing_status: 'rejected' }],
+                single: { id: 'order-new' },
+            },
+        });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.order_id).toBe('order-new');
+    });
+
+    it('requires the company to be claimed first', async () => {
+        stubSupabase({ users: { data: [] }, charges: { data: [{ fee: 75 }] } });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(403);
+        expect(mocks.createSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses a company that is not eligible', async () => {
+        mocks.chGet.mockResolvedValue({ ...ACTIVE_LTD, type: 'plc' });
+        stubSupabase({ users: { data: [{ id: 1 }] }, charges: { data: [{ fee: 75 }] } });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body.error.code).toBe('not_eligible');
+        expect(mocks.createSession).not.toHaveBeenCalled();
+    });
+
+    it('requires a confirmation date from the register', async () => {
+        mocks.chGet.mockResolvedValue({ ...ACTIVE_LTD, confirmation_statement: {} });
+        stubSupabase({ users: { data: [{ id: 1 }] }, charges: { data: [{ fee: 75 }] } });
+
+        const res = await call({ action: 'checkout', method: 'POST', body: checkoutBody });
+
+        expect(res.statusCode).toBe(409);
+        expect(res.body.error.code).toBe('no_confirmation_date');
     });
 });
 
