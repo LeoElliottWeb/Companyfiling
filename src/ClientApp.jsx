@@ -109,6 +109,23 @@ export default function ClientApp() {
     // URL parameters (locked on login screen)
     const [urlParams] = useState(() => getUrlParams());
 
+    // Registered email for this company. A deep link may contain only the
+    // company number (e.g. /client?company_number=01234567); in that case we
+    // look the email up in Supabase before showing the auth screen.
+    const [portalEmail, setPortalEmail] = useState(() => urlParams.email || '');
+    // Load the company profile whenever we have a company number — even when an
+    // email is already in the link — so the sign-up screen is fully pre-filled.
+    const [emailLookupDone, setEmailLookupDone] = useState(() => !urlParams.companyNumber);
+    const [emailLookupError, setEmailLookupError] = useState(null);
+
+    // Everything we can pre-fill on the sign-up screen: company profile from
+    // Companies House (name, status, address, officers, CS due date) plus price.
+    const [onboarding, setOnboarding] = useState(null);
+
+    // Editable email on the auth screen (pre-filled, but the customer can
+    // correct it if our records hold the wrong address).
+    const [authEmail, setAuthEmail] = useState(() => urlParams.email || '');
+
     // Client session state (persisted in localStorage)
     const [clientSession, setClientSession] = useState(() => {
         try {
@@ -116,12 +133,12 @@ export default function ClientApp() {
             if (!saved) return null;
             const parsed = JSON.parse(saved);
             const { companyNumber, email } = getUrlParams();
-            if (
-                companyNumber &&
-                email &&
-                (parsed.company_number?.toUpperCase() !== companyNumber ||
-                    parsed.email?.toLowerCase() !== email)
-            ) {
+            // A deep link may carry only the company number, so only compare
+            // the email when the link actually specifies one.
+            if (companyNumber && parsed.company_number?.toUpperCase() !== companyNumber) {
+                return null;
+            }
+            if (email && parsed.email?.toLowerCase() !== email) {
                 return null;
             }
             return parsed;
@@ -244,6 +261,28 @@ export default function ClientApp() {
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
+    // ─── Marketing funnel / onboarding derived values (auth screen) ───
+    const funnelCompanyName = onboarding?.companyName || 'Your company';
+    const funnelCompanyNumber = onboarding?.companyNumber || urlParams.companyNumber;
+    const funnelCompanyStatus = (onboarding?.companyStatus || '').toLowerCase();
+    const funnelDueDate = onboarding?.nextStatementDue || null;
+    const funnelOverdue = Boolean(onboarding?.statementOverdue) || isOverdue(funnelDueDate);
+    const funnelDueSoon = funnelOverdue || isDueWithinThreeMonths(funnelDueDate);
+    const funnelFee = Number.isFinite(displayFee) && displayFee > 0 ? displayFee : 75;
+    const funnelStatutoryFee = Math.min(50, funnelFee);
+    const funnelServiceFee = Math.max(0, funnelFee - funnelStatutoryFee);
+    const funnelOfficerNames = (onboarding?.officers || []).map((officer) => officer.name);
+    const funnelAddress = formatAddress(onboarding?.address);
+    const funnelDaysUntilDue = (() => {
+        if (!funnelDueDate) return null;
+        const due = new Date(funnelDueDate);
+        if (isNaN(due.getTime())) return null;
+        const today = new Date();
+        due.setHours(0, 0, 0, 0);
+        today.setHours(0, 0, 0, 0);
+        return Math.round((due.getTime() - today.getTime()) / 86400000);
+    })();
+
     // Clean up any open Veriff frame on unmount
     useEffect(() => {
         return () => {
@@ -320,11 +359,156 @@ export default function ClientApp() {
         recordTransaction();
     }, [clientSession?.company_number, urlParams.paymentStatus]);
 
+    // ─── Resolve everything we can pre-fill (email, company, due date, price) ───
+    useEffect(() => {
+        if (emailLookupDone) return;
+        if (!urlParams.companyNumber) {
+            setEmailLookupDone(true);
+            return;
+        }
+
+        let cancelled = false;
+
+        const fetchJson = async (url, options) => {
+            try {
+                const res = await fetch(url, options);
+                if (!res || !res.ok) return null;
+                return await res.json();
+            } catch {
+                return null;
+            }
+        };
+
+        const loadOnboarding = async () => {
+            // Companies House numbers may be stored padded (01234567) or raw (1234567).
+            const raw = urlParams.companyNumber.trim().toUpperCase();
+            const variants = new Set([raw]);
+            if (/^\d+$/.test(raw)) variants.add(raw.padStart(8, '0'));
+            const numberFilter = `company_number=in.(${[...variants].join(',')})`;
+            const chHeaders = { Authorization: 'Basic ' + btoa(`${CH_API_KEY}:`) };
+
+            try {
+                const [companies, chCompany, chOfficers, chargeRows, portalUsers] = await Promise.all([
+                    fetchJson(
+                        `${SUPABASE_URL}/rest/v1/companies?${numberFilter}&select=company_number,company_name,email,next_confirmation_statement&limit=5`,
+                        { method: 'GET', headers: supabaseHeaders }
+                    ),
+                    fetchJson(`${CH_API_BASE}/company/${encodeURIComponent(raw)}`, {
+                        method: 'GET',
+                        headers: chHeaders,
+                    }),
+                    fetchJson(`${CH_API_BASE}/company/${encodeURIComponent(raw)}/officers`, {
+                        method: 'GET',
+                        headers: chHeaders,
+                    }),
+                    fetchJson(
+                        `${SUPABASE_URL}/rest/v1/charges?description=ilike.*confirmation*statement*&select=description,fee&limit=1`,
+                        { method: 'GET', headers: supabaseHeaders }
+                    ),
+                    fetchJson(
+                        `${SUPABASE_URL}/rest/v1/users?${numberFilter}&select=email,password_hash&limit=5`,
+                        { method: 'GET', headers: supabaseHeaders }
+                    ),
+                ]);
+
+                const rows = Array.isArray(companies) ? companies : [];
+                const companyRow = rows.find((row) => row && row.company_number) || null;
+                const userRows = Array.isArray(portalUsers) ? portalUsers : [];
+                const normalizeEmail = (value) =>
+                    value && String(value).includes('@') ? String(value).trim().toLowerCase() : '';
+
+                // If a portal account with a password already exists, its email is
+                // the login identity — prefer it over the company record's email.
+                const accountRow = userRows.find(
+                    (row) => row && row.password_hash && normalizeEmail(row.email)
+                );
+                let foundEmail = accountRow
+                    ? normalizeEmail(accountRow.email)
+                    : rows.reduce((acc, row) => acc || normalizeEmail(row?.email), '');
+
+                // Fall back to any existing portal user row if nothing else is on file.
+                if (!foundEmail) {
+                    foundEmail = userRows.reduce((acc, row) => acc || normalizeEmail(row?.email), '');
+                }
+
+                const officers = Array.isArray(chOfficers?.items)
+                    ? chOfficers.items
+                          .filter((officer) => officer && officer.name && !officer.resigned_on)
+                          .slice(0, 6)
+                          .map((officer) => ({
+                              name: formatOfficerName(officer.name),
+                              role: String(officer.officer_role || 'officer').replace(/-/g, ' '),
+                          }))
+                    : [];
+
+                const feeRow = Array.isArray(chargeRows)
+                    ? chargeRows.find((row) => row && row.fee !== null && row.fee !== undefined)
+                    : null;
+
+                // An explicitly provided email in the link always wins.
+                if (urlParams.email) {
+                    foundEmail = urlParams.email;
+                }
+
+                if (cancelled) return;
+
+                setOnboarding({
+                    companyName: chCompany?.company_name || companyRow?.company_name || '',
+                    companyNumber: chCompany?.company_number || companyRow?.company_number || raw,
+                    companyStatus: chCompany?.company_status || '',
+                    incorporatedOn: chCompany?.date_of_creation || null,
+                    address: chCompany?.registered_office_address || null,
+                    nextStatementDue:
+                        chCompany?.confirmation_statement?.next_due ||
+                        companyRow?.next_confirmation_statement ||
+                        null,
+                    statementOverdue: Boolean(chCompany?.confirmation_statement?.overdue),
+                    officers,
+                });
+
+                if (feeRow && Number(feeRow.fee) > 0) {
+                    setServiceFee(Number(feeRow.fee));
+                }
+
+                if (foundEmail) {
+                    setPortalEmail(foundEmail);
+                    setAuthEmail(foundEmail);
+                } else {
+                    setEmailLookupError(
+                        `No registered email found for company ${raw}. Please select your company on the overview page first.`
+                    );
+                }
+            } catch (err) {
+                console.error('[Onboarding Lookup Error]', err);
+                if (!cancelled) {
+                    setEmailLookupError('Could not look up the details for this company.');
+                }
+            } finally {
+                if (!cancelled) setEmailLookupDone(true);
+            }
+        };
+
+        loadOnboarding();
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [emailLookupDone, urlParams.companyNumber]);
+
     // ─── Check if user already has a password in `users` table ───
     useEffect(() => {
         if (clientSession) return;
-        if (!urlParams.companyNumber || !urlParams.email) {
+        if (!urlParams.companyNumber) {
             setAuthMode('missingParams');
+            return;
+        }
+        if (!portalEmail) {
+            // Still resolving the email from the company number.
+            if (!emailLookupDone) {
+                setAuthMode('checking');
+                return;
+            }
+            setAuthMode(urlParams.email ? 'missingParams' : 'emailNotFound');
             return;
         }
 
@@ -336,7 +520,7 @@ export default function ClientApp() {
                 const res = await fetch(
                     `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
                         urlParams.companyNumber
-                    )}&email=eq.${encodeURIComponent(urlParams.email)}&select=*&limit=1`,
+                    )}&email=eq.${encodeURIComponent(portalEmail)}&select=*&limit=1`,
                     {
                         method: 'GET',
                         headers: supabaseHeaders,
@@ -363,7 +547,7 @@ export default function ClientApp() {
         };
 
         checkUserAccount();
-    }, [clientSession, urlParams.companyNumber, urlParams.email]);
+    }, [clientSession, urlParams.companyNumber, urlParams.email, portalEmail, emailLookupDone]);
 
     // ─── Load client portal data once authenticated ───
     useEffect(() => {
@@ -862,6 +1046,11 @@ export default function ClientApp() {
         setAuthError(null);
         setAuthSuccess(null);
 
+        const cleanEmail = String(authEmail || '').trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+            setAuthError('Please enter a valid email address.');
+            return;
+        }
         if (passwordInput.length < 6) {
             setAuthError('Password must be at least 6 characters long.');
             return;
@@ -875,23 +1064,44 @@ export default function ClientApp() {
         try {
             const hashed = await hashPassword(passwordInput);
             let savedUser = null;
+            let targetUser = existingUser;
 
-            if (existingUser?.id) {
-                const res = await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${existingUser.id}`, {
+            // The customer may have corrected the pre-filled email. Re-check
+            // that address so we never overwrite another account's password.
+            if (cleanEmail !== String(portalEmail || '').toLowerCase()) {
+                const lookupRes = await fetch(
+                    `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
+                        urlParams.companyNumber
+                    )}&email=eq.${encodeURIComponent(cleanEmail)}&select=*&limit=1`,
+                    { method: 'GET', headers: supabaseHeaders }
+                );
+                if (!lookupRes.ok) throw new Error(`Could not verify email (${lookupRes.status}).`);
+                const lookupData = await lookupRes.json();
+                targetUser = Array.isArray(lookupData) && lookupData.length > 0 ? lookupData[0] : null;
+
+                if (targetUser?.password_hash) {
+                    throw new Error(
+                        'An account already exists for this email address. Please sign in instead.'
+                    );
+                }
+            }
+
+            if (targetUser?.id) {
+                const res = await fetch(`${SUPABASE_URL}/rest/v1/users?id=eq.${targetUser.id}`, {
                     method: 'PATCH',
                     headers: { ...supabaseHeaders, Prefer: 'return=representation' },
-                    body: JSON.stringify({ password_hash: hashed }),
+                    body: JSON.stringify({ password_hash: hashed, email: cleanEmail }),
                 });
                 if (!res.ok) throw new Error(`Could not save password (${res.status}).`);
                 const data = await res.json();
-                savedUser = Array.isArray(data) ? data[0] : existingUser;
+                savedUser = Array.isArray(data) ? data[0] : targetUser;
             } else {
                 const res = await fetch(`${SUPABASE_URL}/rest/v1/users`, {
                     method: 'POST',
                     headers: { ...supabaseHeaders, Prefer: 'return=representation' },
                     body: JSON.stringify({
                         company_number: urlParams.companyNumber,
-                        email: urlParams.email,
+                        email: cleanEmail,
                         password_hash: hashed,
                     }),
                 });
@@ -903,9 +1113,10 @@ export default function ClientApp() {
             const sessionPayload = {
                 id: savedUser?.id || null,
                 company_number: urlParams.companyNumber,
-                email: urlParams.email,
+                email: cleanEmail,
             };
             localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
+            setPortalEmail(cleanEmail);
             setClientSession(sessionPayload);
             setPasswordInput('');
             setConfirmPasswordInput('');
@@ -928,13 +1139,19 @@ export default function ClientApp() {
             return;
         }
 
+        const cleanEmail = String(authEmail || '').trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+            setAuthError('Please enter a valid email address.');
+            return;
+        }
+
         setAuthLoading(true);
         try {
             const hashed = await hashPassword(passwordInput);
             const res = await fetch(
                 `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
                     urlParams.companyNumber
-                )}&email=eq.${encodeURIComponent(urlParams.email)}&select=*&limit=1`,
+                )}&email=eq.${encodeURIComponent(cleanEmail)}&select=*&limit=1`,
                 { method: 'GET', headers: supabaseHeaders }
             );
 
@@ -949,7 +1166,7 @@ export default function ClientApp() {
             const sessionPayload = {
                 id: userRecord.id,
                 company_number: urlParams.companyNumber,
-                email: urlParams.email,
+                email: cleanEmail,
             };
             localStorage.setItem(CLIENT_STORAGE_KEY, JSON.stringify(sessionPayload));
             setClientSession(sessionPayload);
@@ -977,13 +1194,19 @@ export default function ClientApp() {
             return;
         }
 
+        const cleanEmail = String(authEmail || '').trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+            setAuthError('Please enter a valid email address.');
+            return;
+        }
+
         setAuthLoading(true);
         try {
             const hashed = await hashPassword(passwordInput);
             const res = await fetch(
                 `${SUPABASE_URL}/rest/v1/users?company_number=eq.${encodeURIComponent(
                     urlParams.companyNumber
-                )}&email=eq.${encodeURIComponent(urlParams.email)}`,
+                )}&email=eq.${encodeURIComponent(cleanEmail)}`,
                 {
                     method: 'PATCH',
                     headers: { ...supabaseHeaders, Prefer: 'return=representation' },
@@ -992,7 +1215,7 @@ export default function ClientApp() {
             );
 
             if (!res.ok) throw new Error(`Password reset failed (${res.status}).`);
-            await sendPasswordChangeEmail(urlParams.email, urlParams.companyNumber);
+            await sendPasswordChangeEmail(cleanEmail, urlParams.companyNumber);
 
             setPasswordInput('');
             setConfirmPasswordInput('');
@@ -1135,11 +1358,13 @@ export default function ClientApp() {
                     </div>
                 </header>
 
-                <main className="cf-auth-wrapper">
-                    <div className="cf-auth-card">
+                <main className={`cf-auth-wrapper ${authMode === 'firstVisit' ? 'cf-auth-wrapper-wide' : ''}`}>
+                    <div className={`cf-auth-card ${authMode === 'firstVisit' ? 'cf-auth-card-wide' : ''}`}>
                         <div className="cf-pill-badge">
                             <span className="cf-pill-dot" />
-                            Secure UK Client Filing Portal
+                            {authMode === 'firstVisit'
+                                ? 'Company found on Companies House'
+                                : 'Secure UK Client Filing Portal'}
                         </div>
 
                         {authMode === 'checking' && (
@@ -1163,80 +1388,261 @@ export default function ClientApp() {
                             </div>
                         )}
 
-                        {authMode === 'firstVisit' && (
-                            <form onSubmit={handleCreatePasswordAndLogin} className="cf-auth-body">
-                                <h1 className="cf-auth-title">Set Your Portal Password</h1>
+                        {authMode === 'emailNotFound' && (
+                            <div className="cf-auth-body">
+                                <h1 className="cf-auth-title">No Email on File</h1>
                                 <p className="cf-auth-subtitle">
-                                    Create a password to review and approve the Confirmation Statement (CS01) for your company.
+                                    {emailLookupError ||
+                                        `We could not find a registered email address for company ${urlParams.companyNumber}.`}
                                 </p>
+                                <a href="/info#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
+                                    Go to Company Lookup →
+                                </a>
+                            </div>
+                        )}
 
-                                <div className="cf-locked-meta">
-                                    <div>
-                                        <span className="cf-meta-label">Company Number</span>
-                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
+                        {authMode === 'firstVisit' && (
+                            <div className="cf-funnel">
+                                <form onSubmit={handleCreatePasswordAndLogin} className="cf-funnel-main cf-auth-body">
+                                    <div className="cf-step-track" aria-label="Registration progress">
+                                        <div className="cf-step done">
+                                            <span className="cf-step-num">✓</span>
+                                            <span className="cf-step-label">Company details<strong>Pre-filled</strong></span>
+                                        </div>
+                                        <div className="cf-step current">
+                                            <span className="cf-step-num">2</span>
+                                            <span className="cf-step-label">Secure account<strong>Set password</strong></span>
+                                        </div>
+                                        <div className="cf-step">
+                                            <span className="cf-step-num">3</span>
+                                            <span className="cf-step-label">Review &amp; file<strong>2 minutes</strong></span>
+                                        </div>
                                     </div>
-                                    <div>
-                                        <span className="cf-meta-label">Registered Email</span>
-                                        <span className="cf-meta-val">{urlParams.email}</span>
+
+                                    <h1 className="cf-auth-title">Almost there — just set a password</h1>
+                                    <p className="cf-auth-subtitle">
+                                        We found <strong>{funnelCompanyName}</strong> on Companies House and pre-filled
+                                        everything needed. Choose a password to open your account and preview your
+                                        pre-filled Confirmation Statement.
+                                    </p>
+
+                                    <div className="cf-company-card">
+                                        <div className="cf-company-card-head">
+                                            <div>
+                                                <div className="cf-company-card-name">{funnelCompanyName}</div>
+                                                <div className="cf-company-card-number">
+                                                    Company No. {funnelCompanyNumber}
+                                                    {onboarding?.incorporatedOn
+                                                        ? ` · Incorporated ${formatDate(onboarding.incorporatedOn)}`
+                                                        : ''}
+                                                </div>
+                                            </div>
+                                            {funnelCompanyStatus && (
+                                                <span
+                                                    className={`cf-status-pill ${
+                                                        funnelCompanyStatus === 'active' ? 'is-active' : ''
+                                                    }`}
+                                                >
+                                                    {funnelCompanyStatus.replace(/-/g, ' ')}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <dl className="cf-summary-grid">
+                                            {funnelDueDate && (
+                                                <div>
+                                                    <dt>Next confirmation statement due</dt>
+                                                    <dd>
+                                                        {formatDate(funnelDueDate)}
+                                                        {funnelOverdue ? (
+                                                            <span className="cf-due-badge is-overdue">Overdue</span>
+                                                        ) : funnelDueSoon && funnelDaysUntilDue !== null ? (
+                                                            <span className="cf-due-badge is-soon">
+                                                                {funnelDaysUntilDue} days left
+                                                            </span>
+                                                        ) : null}
+                                                    </dd>
+                                                </div>
+                                            )}
+                                            {funnelOfficerNames.length > 0 && (
+                                                <div>
+                                                    <dt>
+                                                        Director{funnelOfficerNames.length > 1 ? 's' : ''} on record
+                                                    </dt>
+                                                    <dd>{funnelOfficerNames.join(', ')}</dd>
+                                                </div>
+                                            )}
+                                            {onboarding?.address && (
+                                                <div className="cf-span-2">
+                                                    <dt>Registered office</dt>
+                                                    <dd>{funnelAddress}</dd>
+                                                </div>
+                                            )}
+                                        </dl>
                                     </div>
-                                </div>
 
-                                {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
+                                    {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
 
-                                <div className="cf-field">
-                                    <label htmlFor="new-password">Create Password (min. 6 characters)</label>
-                                    <input
-                                        id="new-password"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={passwordInput}
-                                        onChange={(e) => setPasswordInput(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="cf-input"
-                                    />
-                                </div>
+                                    <div className="cf-field">
+                                        <label htmlFor="signup-email">Email for filing updates</label>
+                                        <input
+                                            id="signup-email"
+                                            type="email"
+                                            required
+                                            value={authEmail}
+                                            onChange={(e) => setAuthEmail(e.target.value)}
+                                            placeholder="you@company.co.uk"
+                                            className="cf-input"
+                                        />
+                                        <span className="cf-hint">
+                                            Pre-filled from our records — edit it if this isn't your address.
+                                        </span>
+                                    </div>
 
-                                <div className="cf-field">
-                                    <label htmlFor="confirm-password">Confirm Password</label>
-                                    <input
-                                        id="confirm-password"
-                                        type="password"
-                                        required
-                                        minLength={6}
-                                        value={confirmPasswordInput}
-                                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                                        placeholder="••••••••"
-                                        className="cf-input"
-                                    />
-                                </div>
+                                    <div className="cf-field">
+                                        <label htmlFor="new-password">Choose a password (min. 6 characters)</label>
+                                        <input
+                                            id="new-password"
+                                            type="password"
+                                            required
+                                            minLength={6}
+                                            value={passwordInput}
+                                            onChange={(e) => setPasswordInput(e.target.value)}
+                                            placeholder="••••••••"
+                                            className="cf-input"
+                                        />
+                                    </div>
 
-                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
-                                    {authLoading ? 'Creating Account…' : 'Create Password & Enter Portal →'}
-                                </button>
-                            </form>
+                                    <div className="cf-field">
+                                        <label htmlFor="confirm-password">Confirm password</label>
+                                        <input
+                                            id="confirm-password"
+                                            type="password"
+                                            required
+                                            minLength={6}
+                                            value={confirmPasswordInput}
+                                            onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                                            placeholder="••••••••"
+                                            className="cf-input"
+                                        />
+                                    </div>
+
+                                    <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full cf-btn-cta">
+                                        {authLoading ? 'Creating your account…' : 'Create Password & Preview My CS01 →'}
+                                    </button>
+                                    <p className="cf-cta-note">
+                                        No payment today — you review and approve your pre-filled statement first.
+                                    </p>
+
+                                    <ul className="cf-trust-list">
+                                        <li>
+                                            <span className="cf-check">✓</span> Takes under 2 minutes — nothing to type
+                                            except your password
+                                        </li>
+                                        <li>
+                                            <span className="cf-check">✓</span> Official Companies House filing with
+                                            instant PDF receipt
+                                        </li>
+                                        <li>
+                                            <span className="cf-check">✓</span> Automated 30, 14 &amp; 7-day deadline
+                                            reminders included
+                                        </li>
+                                        <li>
+                                            <span className="cf-check">✓</span> One-off fee, no subscription
+                                        </li>
+                                    </ul>
+
+                                    <p className="cf-auth-footer-links">
+                                        Already set a password?{' '}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setAuthError(null);
+                                                setAuthMode('login');
+                                            }}
+                                            className="cf-link-btn"
+                                        >
+                                            Sign in instead
+                                        </button>
+                                    </p>
+                                </form>
+
+                                <aside className="cf-funnel-aside">
+                                    <div className="cf-order-card">
+                                        <div className="cf-order-kicker">Your filing</div>
+                                        <h2 className="cf-order-title">Confirmation Statement (CS01)</h2>
+                                        <div className="cf-order-company">{funnelCompanyName}</div>
+
+                                        <div className="cf-order-row">
+                                            <span>Companies House statutory fee</span>
+                                            <span>£{funnelStatutoryFee}</span>
+                                        </div>
+                                        <div className="cf-order-row">
+                                            <span>Preparation, filing &amp; reminders</span>
+                                            <span>£{funnelServiceFee}</span>
+                                        </div>
+                                        <div className="cf-order-total">
+                                            <span>Total</span>
+                                            <strong>£{funnelFee}</strong>
+                                        </div>
+                                        <div className="cf-order-note">
+                                            One-off payment, only when you file. Nothing due today.
+                                        </div>
+
+                                        <div className="cf-order-divider" />
+
+                                        <ul className="cf-order-benefits">
+                                            <li>Pre-filled by us — you only check &amp; approve</li>
+                                            <li>Filed directly with Companies House</li>
+                                            <li>Deadline reminders so you never miss it</li>
+                                        </ul>
+
+                                        <div className="cf-guarantee">
+                                            <span className="cf-guarantee-icon">🔒</span>
+                                            <div>
+                                                <strong>Secure &amp; transparent</strong>
+                                                <span>No hidden extras. No recurring charges.</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </aside>
+                            </div>
                         )}
 
                         {authMode === 'login' && (
                             <form onSubmit={handleLogin} className="cf-auth-body">
-                                <h1 className="cf-auth-title">Sign In to Client Portal</h1>
+                                <h1 className="cf-auth-title">Welcome back — sign in to continue</h1>
                                 <p className="cf-auth-subtitle">
-                                    Enter your password to manage your UK Confirmation Statement filing.
+                                    Your Confirmation Statement for <strong>{funnelCompanyName}</strong> is pre-filled and
+                                    ready to review.
                                 </p>
 
                                 <div className="cf-locked-meta">
                                     <div>
-                                        <span className="cf-meta-label">Company Number</span>
-                                        <span className="cf-meta-val">{urlParams.companyNumber}</span>
+                                        <span className="cf-meta-label">Company</span>
+                                        <span className="cf-meta-val">{funnelCompanyName}</span>
                                     </div>
                                     <div>
-                                        <span className="cf-meta-label">Email</span>
-                                        <span className="cf-meta-val">{urlParams.email}</span>
+                                        <span className="cf-meta-label">Company Number</span>
+                                        <span className="cf-meta-val">{funnelCompanyNumber}</span>
                                     </div>
                                 </div>
 
                                 {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
                                 {authSuccess && <div className="cf-banner cf-banner-success">{authSuccess}</div>}
+
+                                <div className="cf-field">
+                                    <label htmlFor="login-email">Email</label>
+                                    <input
+                                        id="login-email"
+                                        type="email"
+                                        required
+                                        value={authEmail}
+                                        onChange={(e) => setAuthEmail(e.target.value)}
+                                        placeholder="you@company.co.uk"
+                                        className="cf-input"
+                                    />
+                                </div>
 
                                 <div className="cf-field">
                                     <label htmlFor="login-password">Password</label>
@@ -1251,8 +1657,8 @@ export default function ClientApp() {
                                     />
                                 </div>
 
-                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full">
-                                    {authLoading ? 'Signing In…' : 'Sign In to Portal →'}
+                                <button type="submit" disabled={authLoading} className="cf-btn cf-btn-emerald cf-btn-full cf-btn-cta">
+                                    {authLoading ? 'Signing In…' : 'Sign In & Continue My Filing →'}
                                 </button>
 
                                 <div className="cf-auth-footer-links">
@@ -1277,10 +1683,23 @@ export default function ClientApp() {
                             <form onSubmit={handleResetPasswordFromLogin} className="cf-auth-body">
                                 <h1 className="cf-auth-title">Reset Portal Password</h1>
                                 <p className="cf-auth-subtitle">
-                                    Set a new password for <strong>{urlParams.companyNumber}</strong>. An email confirmation will be sent to <strong>{urlParams.email}</strong>.
+                                    Set a new password for <strong>{funnelCompanyName}</strong>. An email confirmation will be sent to the address below.
                                 </p>
 
                                 {authError && <div className="cf-banner cf-banner-error">{authError}</div>}
+
+                                <div className="cf-field">
+                                    <label htmlFor="reset-email">Email</label>
+                                    <input
+                                        id="reset-email"
+                                        type="email"
+                                        required
+                                        value={authEmail}
+                                        onChange={(e) => setAuthEmail(e.target.value)}
+                                        placeholder="you@company.co.uk"
+                                        className="cf-input"
+                                    />
+                                </div>
 
                                 <div className="cf-field">
                                     <label htmlFor="reset-password">New Password</label>
@@ -2379,6 +2798,383 @@ function PortalStyles() {
                 text-align: center;
             }
 
+            /* ─── Sign-up funnel (deep-link onboarding) ─── */
+            .cf-auth-wrapper-wide {
+                max-width: 980px;
+            }
+
+            .cf-auth-card-wide {
+                padding: 28px;
+            }
+
+            .cf-funnel {
+                display: grid;
+                grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+                gap: 28px;
+                align-items: start;
+            }
+
+            .cf-step-track {
+                display: flex;
+                gap: 8px;
+                margin-bottom: 20px;
+            }
+
+            .cf-step {
+                flex: 1;
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                padding: 8px 10px;
+                border-radius: 8px;
+                border: 1px solid #e2e8f0;
+                background: #f8fafc;
+            }
+
+            .cf-step-num {
+                width: 22px;
+                height: 22px;
+                flex: 0 0 22px;
+                border-radius: 50%;
+                background: #e2e8f0;
+                color: #475569;
+                font-size: 11px;
+                font-weight: 800;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+            }
+
+            .cf-step-label {
+                display: flex;
+                flex-direction: column;
+                line-height: 1.25;
+                font-size: 10.5px;
+                font-weight: 600;
+                color: #64748b;
+            }
+
+            .cf-step-label strong {
+                font-size: 12px;
+                font-weight: 800;
+                color: #0f172a;
+            }
+
+            .cf-step.done {
+                border-color: #bbf7d0;
+                background: #f0fdf4;
+            }
+
+            .cf-step.done .cf-step-num {
+                background: #059669;
+                color: #ffffff;
+            }
+
+            .cf-step.current {
+                border-color: #bfdbfe;
+                background: #eff6ff;
+            }
+
+            .cf-step.current .cf-step-num {
+                background: #2563eb;
+                color: #ffffff;
+            }
+
+            .cf-company-card {
+                border: 1px solid #e2e8f0;
+                border-radius: 12px;
+                overflow: hidden;
+                margin-bottom: 18px;
+            }
+
+            .cf-company-card-head {
+                display: flex;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 14px 16px;
+                background: #f8fafc;
+                border-bottom: 1px solid #e2e8f0;
+            }
+
+            .cf-company-card-name {
+                font-size: 15px;
+                font-weight: 800;
+                color: #0f172a;
+            }
+
+            .cf-company-card-number {
+                font-size: 12px;
+                color: #64748b;
+                margin-top: 2px;
+            }
+
+            .cf-status-pill {
+                align-self: flex-start;
+                padding: 3px 10px;
+                border-radius: 999px;
+                background: #f1f5f9;
+                color: #475569;
+                font-size: 11px;
+                font-weight: 700;
+                text-transform: capitalize;
+                white-space: nowrap;
+            }
+
+            .cf-status-pill.is-active {
+                background: #dcfce7;
+                color: #15803d;
+            }
+
+            .cf-summary-grid {
+                margin: 0;
+                padding: 14px 16px;
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 12px 16px;
+            }
+
+            .cf-summary-grid dt {
+                font-size: 10px;
+                font-weight: 700;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: #64748b;
+            }
+
+            .cf-summary-grid dd {
+                margin: 2px 0 0;
+                font-size: 13px;
+                font-weight: 600;
+                color: #0f172a;
+                line-height: 1.4;
+            }
+
+            .cf-span-2 {
+                grid-column: 1 / -1;
+            }
+
+            .cf-due-badge {
+                display: inline-block;
+                margin-left: 8px;
+                padding: 2px 8px;
+                border-radius: 999px;
+                font-size: 10px;
+                font-weight: 800;
+                text-transform: uppercase;
+                vertical-align: middle;
+            }
+
+            .cf-due-badge.is-soon {
+                background: #fef3c7;
+                color: #b45309;
+            }
+
+            .cf-due-badge.is-overdue {
+                background: #fee2e2;
+                color: #b91c1c;
+            }
+
+            .cf-hint {
+                display: block;
+                margin-top: 5px;
+                font-size: 11px;
+                color: #64748b;
+            }
+
+            .cf-btn-cta {
+                padding: 13px 18px;
+                font-size: 15px;
+            }
+
+            .cf-cta-note {
+                margin: 8px 0 0;
+                text-align: center;
+                font-size: 12px;
+                color: #475569;
+            }
+
+            .cf-trust-list {
+                list-style: none;
+                margin: 18px 0 0;
+                padding: 14px 0 0;
+                border-top: 1px solid #e2e8f0;
+                display: grid;
+                gap: 8px;
+            }
+
+            .cf-trust-list li {
+                display: flex;
+                gap: 8px;
+                align-items: flex-start;
+                font-size: 12.5px;
+                color: #334155;
+                line-height: 1.4;
+            }
+
+            .cf-check {
+                color: #059669;
+                font-weight: 800;
+            }
+
+            .cf-funnel-aside {
+                position: sticky;
+                top: 84px;
+            }
+
+            .cf-order-card {
+                border: 1px solid #dbeafe;
+                background: linear-gradient(180deg, #f8fbff, #ffffff);
+                border-radius: 14px;
+                padding: 20px;
+            }
+
+            .cf-order-kicker {
+                font-size: 10px;
+                font-weight: 800;
+                letter-spacing: 0.08em;
+                text-transform: uppercase;
+                color: #2563eb;
+            }
+
+            .cf-order-title {
+                margin: 4px 0 2px;
+                font-size: 17px;
+                font-weight: 800;
+                color: #0f172a;
+            }
+
+            .cf-order-company {
+                font-size: 12px;
+                color: #64748b;
+                margin-bottom: 16px;
+            }
+
+            .cf-order-row {
+                display: flex;
+                justify-content: space-between;
+                gap: 10px;
+                font-size: 12.5px;
+                color: #475569;
+                padding: 5px 0;
+            }
+
+            .cf-order-total {
+                display: flex;
+                justify-content: space-between;
+                align-items: baseline;
+                margin-top: 10px;
+                padding-top: 10px;
+                border-top: 1px solid #e2e8f0;
+                font-size: 14px;
+                font-weight: 700;
+                color: #0f172a;
+            }
+
+            .cf-order-total strong {
+                font-size: 26px;
+                font-weight: 800;
+                letter-spacing: -0.02em;
+            }
+
+            .cf-order-note {
+                margin-top: 4px;
+                font-size: 11px;
+                color: #64748b;
+                text-align: right;
+            }
+
+            .cf-order-divider {
+                height: 1px;
+                background: #e2e8f0;
+                margin: 16px 0;
+            }
+
+            .cf-order-benefits {
+                list-style: none;
+                margin: 0;
+                padding: 0;
+                display: grid;
+                gap: 7px;
+            }
+
+            .cf-order-benefits li {
+                position: relative;
+                padding-left: 18px;
+                font-size: 12px;
+                color: #334155;
+                line-height: 1.4;
+            }
+
+            .cf-order-benefits li::before {
+                content: '✓';
+                position: absolute;
+                left: 0;
+                color: #059669;
+                font-weight: 800;
+            }
+
+            .cf-guarantee {
+                display: flex;
+                gap: 10px;
+                margin-top: 16px;
+                padding: 10px 12px;
+                border: 1px solid #e2e8f0;
+                border-radius: 10px;
+                background: #ffffff;
+            }
+
+            .cf-guarantee-icon {
+                font-size: 16px;
+                line-height: 1;
+            }
+
+            .cf-guarantee div {
+                display: flex;
+                flex-direction: column;
+                gap: 1px;
+            }
+
+            .cf-guarantee strong {
+                font-size: 12px;
+                color: #0f172a;
+            }
+
+            .cf-guarantee span {
+                font-size: 11px;
+                color: #64748b;
+            }
+
+            @media (max-width: 860px) {
+                .cf-funnel {
+                    grid-template-columns: 1fr;
+                    gap: 20px;
+                }
+
+                .cf-funnel-aside {
+                    position: static;
+                }
+
+                .cf-auth-wrapper-wide {
+                    padding: 0 14px;
+                }
+
+                .cf-auth-card-wide {
+                    padding: 18px;
+                }
+
+                .cf-step-label {
+                    display: none;
+                }
+
+                .cf-step {
+                    justify-content: center;
+                }
+
+                .cf-summary-grid {
+                    grid-template-columns: 1fr;
+                }
+            }
+
             /* Main Portal Layout */
             .cf-main-container {
                 max-width: 1280px;
@@ -2430,6 +3226,7 @@ function PortalStyles() {
                 border-color: #fecaca;
                 color: #991b1b;
             }
+
 
             /* KPI Cards (Matches Screenshot Bottom 3 Cards) */
             .cf-kpi-grid {

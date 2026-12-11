@@ -6,9 +6,11 @@ import EmailScraper from './EmailScraper.jsx';
 
 const path = window.location.pathname.toLowerCase();
 
-// Redirect root domain visitors to /info/index.html
-if (path === '/' || path === '/index.html') {
-    window.location.replace('/info/index.html');
+// The SPA fallback (/client, /start, …) also catches "/info" and "/info/".
+// Send those to the static marketing page, preserving any #anchor such as
+// /info#get-started. Root visitors are redirected the same way.
+if (path === '/' || path === '/index.html' || path === '/info' || path === '/info/') {
+    window.location.replace(`/info/index.html${window.location.hash}`);
 } else {
     const isAdmin = path.startsWith('/admin');
     const isScraper = path.startsWith('/scraper');

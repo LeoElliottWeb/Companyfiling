@@ -877,7 +877,7 @@
 
       updateCalculator();
 
-      // 3. Form Submission Redirect to https://www.companyfiling.online/ClientApp.jsx
+      // 3. Form Submission Redirect to the client portal deeplink
       const startForm = document.getElementById('start-filing-form');
       const feedback = document.getElementById('form-feedback');
 
@@ -888,7 +888,7 @@
           const email = document.getElementById('director-email').value.trim();
 
           const params = new URLSearchParams({
-            company,
+            company_number: company,
             email,
           });
 
@@ -897,7 +897,7 @@
             feedback.classList.remove('hidden');
           }
 
-          window.location.href = `https://www.companyfiling.online/ClientApp.jsx?${params.toString()}`;
+          window.location.href = `/client?${params.toString()}`;
         });
       }
     })();

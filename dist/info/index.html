@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en-GB" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>companyfiling.online — UK Confirmation Statement (CS01) Filing &amp; Automated Reminders</title>
+  <meta name="description" content="Effortless UK Company Confirmation Statement (CS01) filing and automated Companies House deadline reminders for a £75 flat fee. Save up to 70% vs. accountants and approve in under 2 minutes." />
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/jpeg" href="/info/logo.jpeg" />
+
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Tailwind Custom Theme Configuration -->
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+          colors: {
+            canvas: '#f8fafc',
+            surface: '#ffffff',
+            elevated: '#f1f5f9',
+            brandBlue: '#2563eb',
+            brandEmerald: '#059669',
+          },
+          boxShadow: {
+            'card': '0 1px 3px 0 rgba(15, 23, 42, 0.05), 0 1px 2px -1px rgba(15, 23, 42, 0.03)',
+            'card-md': '0 4px 12px -2px rgba(15, 23, 42, 0.06), 0 2px 6px -2px rgba(15, 23, 42, 0.03)',
+          },
+        },
+      },
+    };
+  </script>
+</head>
+
+<body class="bg-canvas text-slate-900 font-sans antialiased selection:bg-blue-600/15 selection:text-blue-700 overflow-x-hidden">
+
+  <!-- ===================================================================== -->
+  <!-- 1. STICKY NAVIGATION & MOBILE MENU                                    -->
+  <!-- ===================================================================== -->
+  <header id="navbar" class="sticky top-0 z-50 w-full border-b border-slate-200 bg-white/95 backdrop-blur-md">
+    <div class="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
+      <!-- Brand Logo -->
+      <a href="#top" class="flex items-center gap-3 group focus:outline-none">
+        <div class="flex h-11 w-14 sm:h-12 sm:w-16 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-[#f5f7f8] shadow-xs transition-transform duration-200 group-hover:scale-105">
+          <img
+            src="/info/logo.jpeg"
+            onerror="this.onerror=null;this.src='logo.jpeg';"
+            alt="companyfiling.online logo"
+            class="h-full w-full object-contain scale-[1.8]"
+          />
+        </div>
+        <span class="text-lg sm:text-xl font-bold tracking-tight text-slate-900">
+          companyfiling<span class="text-blue-600">.online</span>
+        </span>
+      </a>
+
+      <!-- Desktop Navigation Links -->
+      <nav aria-label="Primary Navigation" class="hidden lg:flex items-center gap-2 text-sm font-medium text-slate-600">
+        <a href="#how-it-works" class="rounded-lg px-3.5 py-2 hover:bg-slate-100 hover:text-slate-900 transition-colors">How It Works</a>
+        <a href="#calculator" class="rounded-lg px-3.5 py-2 hover:bg-slate-100 hover:text-slate-900 transition-colors">Savings Calculator</a>
+        <a href="#compare" class="rounded-lg px-3.5 py-2 hover:bg-slate-100 hover:text-slate-900 transition-colors">Compare</a>
+        <a href="#pricing" class="rounded-lg px-3.5 py-2 hover:bg-slate-100 hover:text-slate-900 transition-colors">Pricing</a>
+        <a href="#faq" class="rounded-lg px-3.5 py-2 hover:bg-slate-100 hover:text-slate-900 transition-colors">FAQ</a>
+      </nav>
+
+      <!-- Desktop Primary CTA + Mobile Menu Button -->
+      <div class="flex items-center gap-2.5">
+        <a href="#calculator" class="hidden xl:inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 shadow-2xs hover:bg-slate-50 transition-colors">
+          Calculate Savings
+        </a>
+        <a href="#get-started" class="hidden sm:inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 active:scale-[0.99] transition-all">
+          File Now
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+          </svg>
+        </a>
+
+        <!-- Mobile Hamburger Button -->
+        <button
+          id="mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-expanded="false"
+          aria-controls="mobile-menu"
+          class="inline-flex lg:hidden items-center justify-center rounded-lg border border-slate-200 bg-white p-2 text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors"
+        >
+          <svg id="menu-icon-open" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+          <svg id="menu-icon-close" class="hidden h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Navigation Drawer -->
+    <div id="mobile-menu" class="hidden lg:hidden border-t border-slate-200 bg-white">
+      <div class="space-y-1 px-4 pt-3 pb-5">
+        <a href="#how-it-works" class="mobile-nav-link block rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900">How It Works</a>
+        <a href="#calculator" class="mobile-nav-link block rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900">Savings Calculator</a>
+        <a href="#compare" class="mobile-nav-link block rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900">Compare</a>
+        <a href="#pricing" class="mobile-nav-link block rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900">Pricing</a>
+        <a href="#faq" class="mobile-nav-link block rounded-lg px-3.5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900">FAQ</a>
+        <div class="pt-3">
+          <a href="#get-started" class="mobile-nav-link flex w-full items-center justify-center rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
+            File Now
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- =================================================================== -->
+    <!-- 2. HERO SECTION & 3-METRIC DASHBOARD KPI CARDS                      -->
+    <!-- =================================================================== -->
+    <section class="pt-14 pb-16 sm:pt-20 sm:pb-24">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-3xl text-center">
+          <div class="mb-6 inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-1.5 text-xs sm:text-sm font-medium text-blue-700">
+            <span class="h-2 w-2 rounded-full bg-blue-600"></span>
+            UK Companies House CS01 Filing &amp; Automated Reminders
+          </div>
+
+          <h1 class="text-3xl font-extrabold tracking-tight text-slate-900 sm:text-5xl lg:text-[3.25rem] leading-[1.15]">
+            UK Confirmation Statement Filing.<br />
+            <span class="text-blue-600">Zero Accountant Markups.</span>
+          </h1>
+
+          <p class="mx-auto mt-5 max-w-2xl text-base sm:text-lg text-slate-600 leading-relaxed">
+            Avoid missing a Companies House deadline, skip £150+ accountant fees, and approve your pre-filled CS01 online in under 2 minutes—for a flat £75 fee.
+          </p>
+
+          <div class="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
+            <a href="#get-started" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-6 py-3 text-sm sm:text-base font-semibold text-white shadow-card hover:bg-emerald-700 active:scale-[0.99] transition-all">
+              Check Your Company &amp; Start
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+              </svg>
+            </a>
+            <a href="#calculator" class="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-6 py-3 text-sm sm:text-base font-semibold text-blue-700 hover:bg-blue-100/80 active:scale-[0.99] transition-all">
+              <svg class="h-4 w-4 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+              </svg>
+              Calculate Your Savings
+            </a>
+          </div>
+        </div>
+
+        <!-- 3-Metric KPI Card Row -->
+        <div class="mx-auto mt-14 max-w-5xl grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Director Approval Time</p>
+            <p class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">Under 2 Mins</p>
+            <p class="mt-1 text-xs text-slate-500">Review pre-filled CS01 &amp; approve online</p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">vs. Traditional Accountants</p>
+            <p class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-emerald-600">Save up to 70%</p>
+            <p class="mt-1 text-xs text-slate-500">£75 flat fee instead of £150+ markups</p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Automated Reminders</p>
+            <p class="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-blue-600">On-Time Alerts</p>
+            <p class="mt-1 text-xs text-slate-500">Advance email alerts before due dates</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 3. INTERACTIVE SAVINGS CALCULATOR (VANILLA JS)                      -->
+    <!-- =================================================================== -->
+    <section id="calculator" class="py-16 sm:py-24 border-t border-slate-200 bg-white">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-12">
+          <span class="text-xs font-semibold uppercase tracking-wider text-blue-600">Director ROI Calculator</span>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            See How Much You Save Every Year
+          </h2>
+          <p class="mt-3 text-slate-600 text-sm sm:text-base">
+            Compare your current accountant fees and admin time against our £75/company CS01 filing service.
+          </p>
+        </div>
+
+        <div class="mx-auto max-w-6xl rounded-2xl border border-slate-200 bg-canvas p-6 sm:p-10 shadow-card-md">
+          <div class="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
+
+            <!-- Left Column: 4 Interactive Sliders -->
+            <div class="space-y-4 lg:col-span-7">
+              <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div class="flex items-center justify-between gap-4 mb-3">
+                  <label for="slider-companies" class="text-sm font-semibold text-slate-800">
+                    Number of UK Companies
+                  </label>
+                  <span id="display-companies" class="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs sm:text-sm font-bold text-blue-700 tabular-nums">
+                    1 company
+                  </span>
+                </div>
+                <input
+                  id="slider-companies"
+                  type="range"
+                  min="1"
+                  max="25"
+                  step="1"
+                  value="1"
+                  aria-label="Number of UK companies"
+                  class="w-full h-2 rounded-lg bg-slate-200 accent-blue-600 cursor-pointer"
+                />
+                <div class="mt-2 flex justify-between text-xs text-slate-400">
+                  <span>1</span>
+                  <span>12</span>
+                  <span>25 companies</span>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div class="flex items-center justify-between gap-4 mb-3">
+                  <label for="slider-fee" class="text-sm font-semibold text-slate-800">
+                    Current Accountant Fee per CS01
+                  </label>
+                  <span id="display-fee" class="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs sm:text-sm font-bold text-emerald-700 tabular-nums">
+                    £150
+                  </span>
+                </div>
+                <input
+                  id="slider-fee"
+                  type="range"
+                  min="75"
+                  max="300"
+                  step="5"
+                  value="150"
+                  aria-label="Current accountant fee per CS01"
+                  class="w-full h-2 rounded-lg bg-slate-200 accent-emerald-600 cursor-pointer"
+                />
+                <div class="mt-2 flex justify-between text-xs text-slate-400">
+                  <span>£75</span>
+                  <span>£185</span>
+                  <span>£300</span>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div class="flex items-center justify-between gap-4 mb-3">
+                  <label for="slider-hours" class="text-sm font-semibold text-slate-800">
+                    Hours Spent on Admin / Chasing per Company
+                  </label>
+                  <span id="display-hours" class="rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs sm:text-sm font-bold text-blue-700 tabular-nums">
+                    3 hrs
+                  </span>
+                </div>
+                <input
+                  id="slider-hours"
+                  type="range"
+                  min="1"
+                  max="8"
+                  step="0.5"
+                  value="3"
+                  aria-label="Hours spent on admin or chasing per company"
+                  class="w-full h-2 rounded-lg bg-slate-200 accent-blue-600 cursor-pointer"
+                />
+                <div class="mt-2 flex justify-between text-xs text-slate-400">
+                  <span>1 hr</span>
+                  <span>4.5 hrs</span>
+                  <span>8 hrs</span>
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+                <div class="flex items-center justify-between gap-4 mb-3">
+                  <label for="slider-rate" class="text-sm font-semibold text-slate-800">
+                    Your Hourly Rate
+                  </label>
+                  <span id="display-rate" class="rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs sm:text-sm font-bold text-emerald-700 tabular-nums">
+                    £50 / hr
+                  </span>
+                </div>
+                <input
+                  id="slider-rate"
+                  type="range"
+                  min="25"
+                  max="150"
+                  step="5"
+                  value="50"
+                  aria-label="Your hourly rate"
+                  class="w-full h-2 rounded-lg bg-slate-200 accent-emerald-600 cursor-pointer"
+                />
+                <div class="mt-2 flex justify-between text-xs text-slate-400">
+                  <span>£25/hr</span>
+                  <span>£85/hr</span>
+                  <span>£150/hr</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Live Savings Output Card -->
+            <div class="lg:col-span-5">
+              <div class="rounded-xl border border-slate-200 bg-white p-6 sm:p-8 shadow-card-md">
+                <div class="flex items-center justify-between border-b border-slate-100 pb-4">
+                  <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Your Estimated Annual Savings</span>
+                  <span class="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                    £75/company flat fee
+                  </span>
+                </div>
+
+                <div class="mt-6">
+                  <p class="text-xs font-medium uppercase tracking-wider text-slate-500">Combined Annual Value Saved</p>
+                  <p id="output-combined-value" class="mt-1 text-4xl sm:text-5xl font-extrabold tracking-tight text-emerald-600 tabular-nums">
+                    £225
+                  </p>
+                  <p class="mt-1.5 text-xs text-slate-500">
+                    Direct cash savings on filing fees plus the value of your reclaimed director time.
+                  </p>
+                </div>
+
+                <div class="mt-6 space-y-3">
+                  <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-4 flex items-center justify-between">
+                    <div>
+                      <p class="text-xs font-bold uppercase tracking-wider text-emerald-800">Annual Money Saved</p>
+                      <p class="text-xs text-emerald-700/80 mt-0.5">Direct reduction in filing fees</p>
+                    </div>
+                    <p id="output-money-saved" class="text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums">
+                      £75
+                    </p>
+                  </div>
+
+                  <div class="rounded-lg border border-blue-200 bg-blue-50/70 p-4 flex items-center justify-between">
+                    <div>
+                      <p class="text-xs font-bold uppercase tracking-wider text-blue-800">Total Hours Reclaimed</p>
+                      <p class="text-xs text-blue-700/80 mt-0.5">Approve CS01 in under 2 mins</p>
+                    </div>
+                    <p id="output-hours-reclaimed" class="text-xl sm:text-2xl font-extrabold text-blue-700 tabular-nums">
+                      3 hrs
+                    </p>
+                  </div>
+                </div>
+
+                <div class="mt-5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 flex items-center justify-between">
+                  <span>Our total service cost:</span>
+                  <span id="output-our-cost" class="font-bold text-slate-900 tabular-nums">£75</span>
+                </div>
+
+                <a
+                  id="calculator-cta"
+                  href="#get-started"
+                  class="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 active:scale-[0.99] transition-all"
+                >
+                  Lock In These Savings Now
+                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                  </svg>
+                </a>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 4. COMPARISON MATRIX TABLE                                          -->
+    <!-- =================================================================== -->
+    <section id="compare" class="py-16 sm:py-24 border-t border-slate-200 bg-canvas">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-12">
+          <span class="text-xs font-semibold uppercase tracking-wider text-emerald-600">Side-by-Side Comparison</span>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Why UK Directors Switch to companyfiling.online
+          </h2>
+          <p class="mt-3 text-slate-600 text-sm sm:text-base">
+            See how we typically compare against paying traditional accountant markups or wrestling with DIY Companies House WebFiling.
+          </p>
+        </div>
+
+        <div class="mx-auto max-w-6xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
+          <div class="overflow-x-auto">
+            <table class="w-full min-w-[720px] border-collapse text-left">
+              <thead>
+                <tr class="border-b border-slate-200 bg-slate-50/80">
+                  <th scope="col" class="w-1/4 py-4 px-6 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Feature
+                  </th>
+                  <th scope="col" class="w-1/4 py-4 px-6 bg-blue-50/80 border-x border-blue-200">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-sm font-bold text-slate-900">companyfiling<span class="text-blue-600">.online</span></span>
+                      <span class="rounded-md bg-blue-600 px-2 py-0.5 text-[11px] font-semibold text-white">Best Value</span>
+                    </div>
+                  </th>
+                  <th scope="col" class="w-1/4 py-4 px-6 text-sm font-bold text-slate-700">
+                    Traditional Accountant
+                  </th>
+                  <th scope="col" class="w-1/4 py-4 px-6 text-sm font-bold text-slate-700">
+                    DIY Companies House WebFiling
+                  </th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200 text-sm">
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Typical Cost</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 font-bold text-emerald-600">
+                    £75 flat fee
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">~£120–£250+ /yr</td>
+                  <td class="py-4 px-6 text-slate-600">£50 statutory fee + your time</td>
+                </tr>
+
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Automated Deadline Reminders</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 text-slate-900 font-medium">
+                    <span class="inline-flex items-center gap-2">
+                      <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                      Email alerts well in advance
+                    </span>
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">Inconsistent; often last-minute emails</td>
+                  <td class="py-4 px-6 text-slate-600">Basic paper letter or manual diary</td>
+                </tr>
+
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Time Required</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 font-semibold text-blue-600">
+                    Under 2 minutes online
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">~1–3 hours of emails &amp; chasing</td>
+                  <td class="py-4 px-6 text-slate-600">~1–2 hours + auth code hunting</td>
+                </tr>
+
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Director Verification &amp; Pre-filled Review</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 text-slate-900 font-medium">
+                    <span class="inline-flex items-center gap-2">
+                      <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                      Pre-filled summary, 1-click approval
+                    </span>
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">PDF forms &amp; manual sign-off back-and-forth</td>
+                  <td class="py-4 px-6 text-slate-600">Manual data entry &amp; SIC/PSC checks</td>
+                </tr>
+
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Risk of Late Filing / Strike-Off</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 text-emerald-700 font-semibold">
+                    Minimal (proactive tracking)
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">Low–Medium (depends on busy season)</td>
+                  <td class="py-4 px-6 text-red-600 font-medium">Higher if you miss a reminder or lose codes</td>
+                </tr>
+
+                <tr class="hover:bg-slate-50/70 transition-colors">
+                  <th scope="row" class="py-4 px-6 font-semibold text-slate-900">Official Filing Receipt</th>
+                  <td class="py-4 px-6 bg-blue-50/30 border-x border-blue-100 text-slate-900 font-medium">
+                    <span class="inline-flex items-center gap-2">
+                      <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                      Instant Companies House confirmation PDF
+                    </span>
+                  </td>
+                  <td class="py-4 px-6 text-slate-600">Sent upon request or delayed</td>
+                  <td class="py-4 px-6 text-slate-600">Download manually after login</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 5. 6-CARD BENEFITS GRID                                             -->
+    <!-- =================================================================== -->
+    <section id="benefits" class="py-16 sm:py-24 border-t border-slate-200 bg-white">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-12">
+          <span class="text-xs font-semibold uppercase tracking-wider text-blue-600">Built for UK Directors</span>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Compliance Made Fast, Affordable &amp; Stress-Free
+          </h2>
+          <p class="mt-3 text-slate-600 text-sm sm:text-base">
+            Everything you need to keep your limited company in good standing with Companies House—without overpaying.
+          </p>
+        </div>
+
+        <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-blue-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Automated Deadline Reminders</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              Receive advance email alerts 30, 14, and 7 days before your CS01 due date so a filing deadline doesn't catch you off guard.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-emerald-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Direct Companies House Filing</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              Fast, accurate electronic CS01 submission straight to Companies House via our official XML Gateway integration.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-blue-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Pre-Filled Company Data</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              We automatically pull your registered office, officers, SIC codes, share capital, and PSC register from Companies House for instant review.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-emerald-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Transparent £75 Flat Fee</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              Includes the mandatory £50 Companies House statutory fee plus our £25 filing &amp; reminder service. No hidden extras.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-blue-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Multi-Company Portfolio Support</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              Manage one limited company or twenty-five SPVs from a single clean dashboard with unified renewal tracking.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-canvas/60 p-6 shadow-2xs hover:border-emerald-300 hover:bg-white hover:shadow-card transition-all">
+            <div class="mb-4 flex h-11 w-11 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+              </svg>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Instant Filing Confirmation</h3>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600">
+              Download your official Companies House submission receipt immediately upon acceptance for your statutory company records.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 6. HOW IT WORKS (3-STEP WORKFLOW)                                   -->
+    <!-- =================================================================== -->
+    <section id="how-it-works" class="py-16 sm:py-24 border-t border-slate-200 bg-canvas">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl text-center mb-12">
+          <span class="text-xs font-semibold uppercase tracking-wider text-blue-600">Simple 3-Step Workflow</span>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            How It Works
+          </h2>
+          <p class="mt-3 text-slate-600 text-sm sm:text-base">
+            From company lookup to official Companies House acceptance in three effortless steps.
+          </p>
+        </div>
+
+        <div class="mx-auto max-w-5xl grid grid-cols-1 gap-6 md:grid-cols-3">
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <div class="flex items-center justify-between mb-4">
+              <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">1</span>
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Step 01</span>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Enter Your Company Number</h3>
+            <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+              Look up your UK limited company and we instantly fetch your live register details and next CS01 due date.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <div class="flex items-center justify-between mb-4">
+              <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-sm font-bold text-white">2</span>
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Step 02</span>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Review &amp; Approve Pre-Filled CS01</h3>
+            <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+              Confirm your directors, shareholders, SIC codes, and registered email address in under 2 minutes.
+            </p>
+          </div>
+
+          <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <div class="flex items-center justify-between mb-4">
+              <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-sm font-bold text-white">3</span>
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Step 03</span>
+            </div>
+            <h3 class="text-base font-bold text-slate-900">Submitted &amp; Tracked Automatically</h3>
+            <p class="mt-2 text-sm text-slate-600 leading-relaxed">
+              We file directly with Companies House, email your receipt, and schedule automated reminders for next year.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 7. PRICING & GET STARTED COMPANY LOOKUP CARD                        -->
+    <!-- =================================================================== -->
+    <section id="pricing" class="py-16 sm:py-24 border-t border-slate-200 bg-white">
+      <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-5xl grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-stretch">
+
+          <!-- Pricing Card -->
+          <div class="lg:col-span-5 rounded-xl border border-slate-200 bg-canvas/70 p-7 sm:p-8 shadow-card flex flex-col justify-between">
+            <div>
+              <div class="inline-flex items-center rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
+                All-Inclusive Annual Filing
+              </div>
+              <h2 class="mt-4 text-2xl font-bold text-slate-900">Simple Flat-Fee Pricing</h2>
+              <div class="mt-4 flex items-baseline gap-2">
+                <span class="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-900">£75</span>
+                <span class="text-sm font-medium text-slate-500">per company / year</span>
+              </div>
+              <p class="mt-2 text-xs text-slate-500">
+                Includes the £50 Companies House statutory fee + £25 filing &amp; reminder service.
+              </p>
+
+              <ul class="mt-6 space-y-3 text-sm text-slate-700 border-t border-slate-200 pt-6">
+                <li class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                  £50 Companies House fee included
+                </li>
+                <li class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                  Pre-filled CS01 summary &amp; 2-minute approval
+                </li>
+                <li class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                  Automated 30, 14 &amp; 7-day email reminders
+                </li>
+                <li class="flex items-center gap-2.5">
+                  <svg class="h-4 w-4 shrink-0 text-emerald-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                  Instant official PDF confirmation receipt
+                </li>
+              </ul>
+            </div>
+
+            <div class="mt-6 pt-4 border-t border-slate-200 text-xs text-slate-500">
+              No recurring subscription lock-in. Pay only when you file.
+            </div>
+          </div>
+
+          <!-- Get Started Form Card -->
+          <div id="get-started" class="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-7 sm:p-8 shadow-card-md flex flex-col justify-center">
+            <div class="border-b border-slate-200 pb-4">
+              <span class="text-xs font-bold uppercase tracking-wider text-emerald-600">Start Your CS01 Filing</span>
+              <h3 class="mt-1 text-xl sm:text-2xl font-bold text-slate-900">Check Your Company &amp; Continue</h3>
+              <p class="mt-1 text-sm text-slate-600">
+                Enter your UK company number and email below to begin your pre-filled Confirmation Statement review.
+              </p>
+            </div>
+
+            <form id="start-filing-form" class="mt-6 space-y-4">
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label for="company-number" class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
+                    Company number *
+                  </label>
+                  <input
+                    id="company-number"
+                    name="company_number"
+                    type="text"
+                    required
+                    placeholder="e.g. 06020171"
+                    class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+
+                <div>
+                  <label for="director-email" class="block text-xs font-semibold uppercase tracking-wider text-slate-600 mb-1.5">
+                    Email Address *
+                  </label>
+                  <input
+                    id="director-email"
+                    name="director_email"
+                    type="email"
+                    required
+                    placeholder="director@company.co.uk"
+                    class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
+              </div>
+
+              <div class="pt-2">
+                <button
+                  type="submit"
+                  class="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-6 py-3 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 active:scale-[0.99] transition-all"
+                >
+                  Continue to Company Lookup
+                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                  </svg>
+                </button>
+              </div>
+
+              <p id="form-feedback" class="hidden rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-700"></p>
+            </form>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- 8. FAQ ACCORDION                                                    -->
+    <!-- =================================================================== -->
+    <section id="faq" class="py-16 sm:py-24 border-t border-slate-200 bg-canvas">
+      <div class="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+        <div class="text-center mb-12">
+          <span class="text-xs font-semibold uppercase tracking-wider text-blue-600">Common Questions</span>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
+            Frequently Asked Questions
+          </h2>
+        </div>
+
+        <div class="space-y-3">
+          <details class="group rounded-xl border border-slate-200 bg-white p-5 shadow-2xs" open>
+            <summary class="flex cursor-pointer list-none items-center justify-between text-sm sm:text-base font-bold text-slate-900">
+              <span>Does the £75 fee include the Companies House filing fee?</span>
+              <span class="ml-4 text-blue-600 transition-transform group-open:rotate-180">▼</span>
+            </summary>
+            <p class="mt-3 text-sm text-slate-600 leading-relaxed">
+              Yes. Our £75 flat fee covers both the mandatory £50 Companies House statutory CS01 fee and our £25 preparation, submission, and automated reminder service.
+            </p>
+          </details>
+
+          <details class="group rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <summary class="flex cursor-pointer list-none items-center justify-between text-sm sm:text-base font-bold text-slate-900">
+              <span>What happens if my company is dormant or had no changes this year?</span>
+              <span class="ml-4 text-blue-600 transition-transform group-open:rotate-180">▼</span>
+            </summary>
+            <p class="mt-3 text-sm text-slate-600 leading-relaxed">
+              Every active or dormant UK limited company must still file a Confirmation Statement (CS01) at least once every 12 months, even if nothing has changed. Failure to file can result in compulsory strike-off action by Companies House.
+            </p>
+          </details>
+
+          <details class="group rounded-xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <summary class="flex cursor-pointer list-none items-center justify-between text-sm sm:text-base font-bold text-slate-900">
+              <span>How do I receive proof that my Confirmation Statement was filed?</span>
+              <span class="ml-4 text-blue-600 transition-transform group-open:rotate-180">▼</span>
+            </summary>
+            <p class="mt-3 text-sm text-slate-600 leading-relaxed">
+              As soon as Companies House accepts your electronic submission, we generate and email your official confirmation receipt PDF and update your company's next due date automatically.
+            </p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 9. FOOTER                                                             -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-slate-200 bg-white py-10">
+    <div class="mx-auto flex max-w-7xl flex-col items-center justify-between gap-4 px-4 sm:flex-row sm:px-6 lg:px-8 text-xs text-slate-500">
+      <div class="flex items-center gap-2 font-semibold text-slate-800">
+        <span>companyfiling<span class="text-blue-600">.online</span></span>
+        <span class="text-slate-300">|</span>
+        <span class="font-normal text-slate-500">Operated by NoirSoft Ltd (UK)</span>
+      </div>
+      <div class="flex items-center gap-6">
+        <a href="#how-it-works" class="hover:text-slate-900">How It Works</a>
+        <a href="#calculator" class="hover:text-slate-900">Savings Calculator</a>
+        <a href="#pricing" class="hover:text-slate-900">Pricing</a>
+        <a href="#faq" class="hover:text-slate-900">FAQ</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ===================================================================== -->
+  <!-- 10. INTERACTIVE SCRIPTS (MOBILE MENU, CALCULATOR, FORM SYNC)          -->
+  <!-- ===================================================================== -->
+  <script>
+    (function () {
+      // 1. Mobile Menu Toggle
+      const menuBtn = document.getElementById('mobile-menu-btn');
+      const mobileMenu = document.getElementById('mobile-menu');
+      const iconOpen = document.getElementById('menu-icon-open');
+      const iconClose = document.getElementById('menu-icon-close');
+
+      if (menuBtn && mobileMenu) {
+        menuBtn.addEventListener('click', () => {
+          const isOpen = !mobileMenu.classList.contains('hidden');
+          mobileMenu.classList.toggle('hidden');
+          iconOpen.classList.toggle('hidden');
+          iconClose.classList.toggle('hidden');
+          menuBtn.setAttribute('aria-expanded', String(!isOpen));
+        });
+
+        document.querySelectorAll('.mobile-nav-link').forEach((link) => {
+          link.addEventListener('click', () => {
+            mobileMenu.classList.add('hidden');
+            iconOpen.classList.remove('hidden');
+            iconClose.classList.add('hidden');
+            menuBtn.setAttribute('aria-expanded', 'false');
+          });
+        });
+      }
+
+      // 2. Interactive Savings Calculator
+      const OUR_FEE = 75;
+      const OUR_HOURS_PER_COMPANY = 2 / 60; // 2 minutes
+
+      const sliderCompanies = document.getElementById('slider-companies');
+      const sliderFee = document.getElementById('slider-fee');
+      const sliderHours = document.getElementById('slider-hours');
+      const sliderRate = document.getElementById('slider-rate');
+
+      const displayCompanies = document.getElementById('display-companies');
+      const displayFee = document.getElementById('display-fee');
+      const displayHours = document.getElementById('display-hours');
+      const displayRate = document.getElementById('display-rate');
+
+      const outputCombined = document.getElementById('output-combined-value');
+      const outputMoney = document.getElementById('output-money-saved');
+      const outputHours = document.getElementById('output-hours-reclaimed');
+      const outputOurCost = document.getElementById('output-our-cost');
+
+      function formatGBP(amount) {
+        return '£' + Math.round(amount).toLocaleString('en-GB');
+      }
+
+      function updateCalculator() {
+        const companies = parseInt(sliderCompanies.value, 10);
+        const currentFee = parseFloat(sliderFee.value);
+        const hoursPerCo = parseFloat(sliderHours.value);
+        const hourlyRate = parseFloat(sliderRate.value);
+
+        displayCompanies.textContent = companies === 1 ? '1 company' : `${companies} companies`;
+        displayFee.textContent = formatGBP(currentFee);
+        displayHours.textContent = `${hoursPerCo} hrs`;
+        displayRate.textContent = `${formatGBP(hourlyRate)} / hr`;
+
+        const moneySaved = Math.max(0, (currentFee - OUR_FEE) * companies);
+        const hoursReclaimed = Math.max(0, (hoursPerCo - OUR_HOURS_PER_COMPANY) * companies);
+        const timeValueSaved = hoursReclaimed * hourlyRate;
+        const combinedValue = moneySaved + timeValueSaved;
+        const ourTotalCost = OUR_FEE * companies;
+
+        outputMoney.textContent = formatGBP(moneySaved);
+        outputHours.textContent = `${hoursReclaimed.toFixed(1).replace(/\.0$/, '')} hrs`;
+        outputCombined.textContent = formatGBP(combinedValue);
+        outputOurCost.textContent = formatGBP(ourTotalCost);
+      }
+
+      [sliderCompanies, sliderFee, sliderHours, sliderRate].forEach((slider) => {
+        if (slider) slider.addEventListener('input', updateCalculator);
+      });
+
+      updateCalculator();
+
+      // 3. Form Submission Redirect to the client portal deeplink
+      const startForm = document.getElementById('start-filing-form');
+      const feedback = document.getElementById('form-feedback');
+
+      if (startForm) {
+        startForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const company = document.getElementById('company-number').value.trim();
+          const email = document.getElementById('director-email').value.trim();
+
+          const params = new URLSearchParams({
+            company_number: company,
+            email,
+          });
+
+          if (feedback) {
+            feedback.textContent = `Looking up "${company}" on Companies House... Redirecting...`;
+            feedback.classList.remove('hidden');
+          }
+
+          window.location.href = `/client?${params.toString()}`;
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
