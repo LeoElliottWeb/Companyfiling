@@ -1,9 +1,14 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
 import homeGif from './home.gif';
+import SignIn from './client/SignIn.jsx';
+import { supabase } from './lib/supabaseClient.js';
 
-// Use the key directly or fallback to env variable if you set one up later
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
-const SUPABASE_URL = 'https://xptlootjhzsunvsqqkro.supabase.co';
+// Nothing in this file holds a key or a password. Admin data goes through
+// /api/admin-rest, which decides access from the signed-in email and a server-side
+// ADMIN_EMAILS list. The call sites below still build `${SUPABASE_URL}/rest/v1/<table>`
+// URLs; the proxy accepts that shape and strips the `rest/v1/` prefix.
+const ADMIN_API = '/api/admin-rest';
+const SUPABASE_URL = ADMIN_API;
 
 // Supabase table and column configuration
 const COMPANIES_TABLE = 'companies';
@@ -24,16 +29,40 @@ const COMPANY_SELECT_COLUMNS = [
 const MAX_EXPORT_ROWS = 50000;
 const MAX_SYNC_ROWS = 50000;
 
-// Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
-const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
-const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d8602205fd58';
+// Uses the Vite proxy locally and the /api/ch rewrite on the live site. The Companies
+// House key stays on the server.
+const CH_API_BASE = '/api/ch';
 
-// Hardcoded admin credentials
-const ADMIN_UID = 'Sales@noirsoft.net';
-const ADMIN_PWD = 'batman123';
-const AUTH_STORAGE_KEY = 'noirsoft_admin_logged_in';
+/**
+ * The one-time-code form is shared with the customer portal, whose styles live inside
+ * ClientApp's inline stylesheet. The admin screen carries the subset it needs until
+ * Phase 5 moves everything into one stylesheet.
+ */
+function SignInStyles() {
+    return (
+        <style>{`
+            .cf-admin-signin .cf-auth-body { display: flex; flex-direction: column; gap: 14px; }
+            .cf-admin-signin .cf-auth-title { font-size: 20px; margin: 0; color: #0f172a; }
+            .cf-admin-signin .cf-auth-subtitle { margin: 0; font-size: 14px; color: #475569; line-height: 1.6; }
+            .cf-admin-signin .cf-field { display: flex; flex-direction: column; gap: 6px; }
+            .cf-admin-signin .cf-field label { font-size: 13px; font-weight: 600; color: #334155; }
+            .cf-admin-signin .cf-input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; box-sizing: border-box; }
+            .cf-admin-signin .cf-btn { padding: 11px 16px; border-radius: 8px; border: none; font-weight: 600; cursor: pointer; font-size: 15px; }
+            .cf-admin-signin .cf-btn-emerald { background: #059669; color: #fff; }
+            .cf-admin-signin .cf-btn-full { width: 100%; }
+            .cf-admin-signin .cf-banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; border: 1px solid; }
+            .cf-admin-signin .cf-banner-error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+            .cf-admin-signin .cf-banner-success { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+            .cf-admin-signin .cf-link-btn { background: none; border: none; color: #2563eb; font-size: 13px; cursor: pointer; text-decoration: underline; padding: 0; }
+            .cf-admin-signin .cf-auth-footer-links { display: flex; gap: 16px; justify-content: space-between; flex-wrap: wrap; }
+            .cf-admin-signin .cf-locked-meta { display: flex; gap: 20px; font-size: 13px; }
+            .cf-admin-signin .cf-meta-label { color: #64748b; display: block; }
+            .cf-admin-signin .cf-meta-val { color: #0f172a; font-weight: 600; }
+        `}</style>
+    );
+}
 
-export default function RadioStation() {
+export default function AdminApp() {
     // Responsive state
     const [isMobile, setIsMobile] = useState(() =>
         typeof window !== 'undefined' ? window.innerWidth <= 768 : false
@@ -51,13 +80,71 @@ export default function RadioStation() {
         return () => mediaQuery.removeEventListener('change', handleResize);
     }, []);
 
-    // Auth state (persisted in localStorage)
-    const [isAuthenticated, setIsAuthenticated] = useState(() => {
-        return localStorage.getItem(AUTH_STORAGE_KEY) === 'true';
-    });
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
+    // Admin session. Access is decided by the API, not by a flag in this component: an
+    // account that is not on ADMIN_EMAILS is refused on every request, whatever the
+    // browser state says.
+    const [adminSession, setAdminSession] = useState(null);
+    const [sessionChecked, setSessionChecked] = useState(false);
     const [authError, setAuthError] = useState(null);
+    const isAuthenticated = Boolean(adminSession);
+
+    // ─── Supabase owns sign-in; this only mirrors the session ───
+    useEffect(() => {
+        if (!supabase) {
+            setSessionChecked(true);
+            return undefined;
+        }
+
+        let active = true;
+        supabase.auth.getSession().then(({ data }) => {
+            if (!active) return;
+            setAdminSession(data?.session ?? null);
+            setSessionChecked(true);
+        });
+
+        const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+            setAdminSession(nextSession ?? null);
+            setSessionChecked(true);
+        });
+
+        return () => {
+            active = false;
+            listener?.subscription?.unsubscribe();
+        };
+    }, []);
+
+    // ─── Ask the server whether this account may use the admin area ───
+    // The answer comes from ADMIN_EMAILS on the server; this component cannot grant it.
+    useEffect(() => {
+        if (!adminSession) return undefined;
+
+        let active = true;
+        (async () => {
+            try {
+                const res = await fetch(ADMIN_API, {
+                    headers: { Authorization: `Bearer ${adminSession.access_token}` },
+                });
+                if (res.ok) {
+                    if (active) setAuthError(null);
+                    return;
+                }
+
+                const body = await res.json().catch(() => ({}));
+                if (!active) return;
+                setAuthError(
+                    body?.error?.message || 'This account does not have access to the admin area.'
+                );
+                await supabase?.auth.signOut();
+            } catch (err) {
+                console.error('[Admin access check error]', err);
+                if (active) setAuthError('We could not check your access. Please try again.');
+            }
+        })();
+
+        return () => {
+            active = false;
+        };
+    }, [adminSession]);
 
     // Financial stats state (calculated live from `transactions` table)
     const [stats, setStats] = useState({
@@ -120,9 +207,10 @@ export default function RadioStation() {
     const [editCostDesc, setEditCostDesc] = useState('');
     const [editCostCharge, setEditCostCharge] = useState('');
 
+    // Every admin request carries the signed-in user's access token. The proxy turns
+    // that into an allowlist decision, so no key is present in the bundle.
     const supabaseHeaders = {
-        apikey: SUPABASE_ANON_KEY,
-        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        Authorization: `Bearer ${adminSession?.access_token || ''}`,
         'Content-Type': 'application/json',
     };
 
@@ -209,11 +297,8 @@ export default function RadioStation() {
         const normalizedNum = normalizeCompanyNumber(row?.company_number);
         if (!normalizedNum) return null;
 
-        const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
-        const headers = {
-            Authorization: authHeader,
-            Accept: 'application/json',
-        };
+        // The proxy adds the Companies House key server-side.
+        const headers = { Accept: 'application/json' };
 
         const encodedNum = encodeURIComponent(normalizedNum);
         const needsDirectorName =
@@ -768,26 +853,12 @@ export default function RadioStation() {
         }
     }, [isAuthenticated]);
 
-    // ─── Handle Login ───
-    const handleLogin = (e) => {
-        e.preventDefault();
-        setAuthError(null);
-
-        if (username.trim().toLowerCase() === ADMIN_UID.toLowerCase() && password === ADMIN_PWD) {
-            localStorage.setItem(AUTH_STORAGE_KEY, 'true');
-            setIsAuthenticated(true);
-            setUsername('');
-            setPassword('');
-        } else {
-            setAuthError('Invalid email or password.');
-        }
-    };
-
-    // ─── Handle Logout ───
-    const handleLogout = () => {
+    // ─── Handle Sign Out ───
+    const handleLogout = async () => {
         directorSyncRunIdRef.current += 1;
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        setIsAuthenticated(false);
+        await supabase?.auth.signOut();
+        setAdminSession(null);
+        setAuthError(null);
         setMobileMenuOpen(false);
         setView('search');
         setSelectedCompany(null);
@@ -1207,11 +1278,8 @@ export default function RadioStation() {
         setCompany(null);
         setHasSearched(true);
 
-        const authHeader = 'Basic ' + btoa(`${CH_API_KEY}:`);
-        const headers = {
-            Authorization: authHeader,
-            Accept: 'application/json',
-        };
+        // The proxy adds the Companies House key server-side.
+        const headers = { Accept: 'application/json' };
 
         try {
             let companyNumber = normalizeCompanyNumber(trimmed);
@@ -1351,40 +1419,31 @@ export default function RadioStation() {
             <div style={styles.loginWrapper}>
                 <div style={styles.loginCard}>
                     <img src={homeGif} alt="NoirSoft Logo" style={styles.loginLogo} />
-                    <h2 style={styles.loginTitle}>Admin Portal Login</h2>
-                    <p style={styles.loginSubtitle}>Sign in to access the Companies House & Database dashboard</p>
+                    <h2 style={styles.loginTitle}>Admin Portal</h2>
+                    <p style={styles.loginSubtitle}>
+                        Sign in with a one-time code. Only accounts on the admin list can continue.
+                    </p>
 
-                    <form onSubmit={handleLogin} style={styles.loginForm}>
-                        <div style={styles.inputGroup}>
-                            <label style={styles.label}>Email</label>
-                            <input
-                                type="email"
-                                value={username}
-                                onChange={(e) => setUsername(e.target.value)}
-                                placeholder="Sales@noirsoft.net"
-                                required
-                                style={styles.loginInput}
+                    {authError && (
+                        <div style={styles.loginError} role="alert">
+                            {authError}
+                        </div>
+                    )}
+
+                    {!sessionChecked ? (
+                        <p style={styles.loginSubtitle}>Checking your session…</p>
+                    ) : (
+                        <div className="cf-admin-signin">
+                            <SignInStyles />
+                            <SignIn
+                                companyNumber=""
+                                onSignedIn={(nextSession) => {
+                                    setAuthError(null);
+                                    setAdminSession(nextSession);
+                                }}
                             />
                         </div>
-
-                        <div style={styles.inputGroup}>
-                            <label style={styles.label}>Password</label>
-                            <input
-                                type="password"
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                placeholder="••••••••"
-                                required
-                                style={styles.loginInput}
-                            />
-                        </div>
-
-                        {authError && <div style={styles.loginError}>{authError}</div>}
-
-                        <button type="submit" style={styles.loginButton}>
-                            Sign In
-                        </button>
-                    </form>
+                    )}
                 </div>
             </div>
         );

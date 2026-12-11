@@ -16,6 +16,7 @@ export default [
                 AbortSignal: 'readonly',
                 Buffer: 'readonly',
                 ReadableStream: 'readonly',
+                Response: 'readonly',
                 TextEncoder: 'readonly',
                 URL: 'readonly',
                 URLSearchParams: 'readonly',
