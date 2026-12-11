@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Privacy policy · companyfiling.online</title>
+    <meta name="description" content="How companyfiling.online uses personal data when it files a company's confirmation statement." />
+    <link rel="stylesheet" href="/legal/styles.css" />
+</head>
+<body>
+    <header class="cf-header">
+        <div class="cf-header-inner">
+            <a class="cf-brand" href="/info">
+                <svg viewBox="0 0 120 92" aria-hidden="true">
+                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="#1e3a8a" />
+                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="#1e3a8a" />
+                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="#0284c7" />
+                    <path d="M89 18v16h16z" fill="#14b8a6" />
+                </svg>
+                <span>companyfiling<span>.online</span></span>
+            </a>
+            <a class="cf-back" href="/info">← Back to the site</a>
+        </div>
+    </header>
+
+    <main class="cf-wrap">
+        <h1>Privacy policy</h1>
+        <p class="cf-lead">Last updated 11 December 2026. This policy describes what this service does today, in the code that runs it.</p>
+
+        <h2>Who is responsible</h2>
+        <p>
+            {{fact:tradingName}} is run by {{fact:legalName}}, the data controller for the personal data described
+            here. You can reach us at [OWNER: support email address].
+        </p>
+        <!--if:icoRegistrationNumber-->
+        <p>
+            We are registered with the Information Commissioner's Office under reference
+            {{fact:icoRegistrationNumber}}.
+        </p>
+        <!--endif:icoRegistrationNumber-->
+
+        <h2>What we collect, and why</h2>
+        <table>
+            <thead>
+                <tr><th>Data</th><th>Why we have it</th><th>Lawful basis</th><th>How long</th></tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>Your email address, and the one-time codes we send to it</td>
+                    <td>To sign you in, to tell you about your filing, and to send reminders if you ask for them</td>
+                    <td>Performance of a contract</td>
+                    <td>While your account is open, then 6 years with our accounting records</td>
+                </tr>
+                <tr>
+                    <td>The company number you claim</td>
+                    <td>To look up the public register and open the right filing</td>
+                    <td>Performance of a contract</td>
+                    <td>While your account is open</td>
+                </tr>
+                <tr>
+                    <td>Public register data: company name, number, status, registered office, SIC codes, directors and PSCs</td>
+                    <td>To show you what Companies House holds and to check it before filing</td>
+                    <td>Public data, processed to perform the contract</td>
+                    <td>Refreshed from the register; not kept as a separate copy beyond the order</td>
+                </tr>
+                <tr>
+                    <td>The registered email address you enter for the company</td>
+                    <td>Companies House requires it in the confirmation statement. It is not published on the register</td>
+                    <td>Legal obligation (company law)</td>
+                    <td>Passed to Companies House with the filing; kept with the order record</td>
+                </tr>
+                <tr>
+                    <td>Directors' identity-verification personal codes</td>
+                    <td>Companies House requires them in the statement</td>
+                    <td>Legal obligation (company law)</td>
+                    <td>Used once to build the filing and <strong>not stored</strong></td>
+                </tr>
+                <tr>
+                    <td>The company authentication code</td>
+                    <td>It authorises the online filing, like a signature</td>
+                    <td>Legal obligation (company law)</td>
+                    <td>Used once for the request and <strong>not stored</strong></td>
+                </tr>
+                <tr>
+                    <td>Payment status, amount and our order id from Stripe</td>
+                    <td>To know the filing is paid for, and for our accounts</td>
+                    <td>Performance of a contract; legal obligation for records</td>
+                    <td>6 years</td>
+                </tr>
+                <tr>
+                    <td>Technical logs (IP address, browser, time, the page requested)</td>
+                    <td>To keep the service working and to detect abuse</td>
+                    <td>Legitimate interests (security and reliability)</td>
+                    <td>A short period set by our hosting provider</td>
+                </tr>
+                <tr>
+                    <td>Emails we send you</td>
+                    <td>Receipts, filing outcomes and, if you ask, reminders</td>
+                    <td>Performance of a contract</td>
+                    <td>Kept by our email provider while they deliver and archive them</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <p>
+            We never see or store your card number. Stripe collects it on its own page; we only receive the
+            outcome of the payment.
+        </p>
+
+        <h2>Where the data comes from</h2>
+        <ul>
+            <li>From you, when you sign in and answer the filing questions.</li>
+            <li>From the Companies House public register, through its public API.</li>
+            <li>
+                From company records we hold for outreach. <!--ifnot:capabilities.reminders-->If you received a
+                letter or email from us without asking for it, the notice that came with it explains where your
+                details came from and how to stop hearing from us.<!--endif:capabilities.reminders-->
+                [OWNER: confirm the lawful basis and the Article 14 transparency wording for outreach to company
+                contacts — §5 Q11 of the brief.]
+            </li>
+        </ul>
+
+        <h2>Who processes it for us</h2>
+        <table>
+            <thead>
+                <tr><th>Provider</th><th>What they do</th><th>Where</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Supabase</td><td>Database and sign-in</td><td>[OWNER: Supabase project region]</td></tr>
+                <tr><td>Vercel</td><td>Hosting and serverless functions</td><td>EU/US regions used by our deployment</td></tr>
+                <tr><td>Stripe</td><td>Card payments</td><td>Ireland and the United States</td></tr>
+                <tr><td>Resend</td><td>Transactional email</td><td>United States</td></tr>
+                <tr><td>Companies House</td><td>Public register data, and the filing gateway that receives the statement</td><td>United Kingdom</td></tr>
+            </tbody>
+        </table>
+
+        <p>
+            Where a provider transfers data outside the UK, it relies on the UK's international data transfer
+            agreement or the UK Addendum to the standard contractual clauses.
+        </p>
+
+        <h2>Your rights</h2>
+        <p>You can ask us to:</p>
+        <ul>
+            <li>show you the personal data we hold about you;</li>
+            <li>correct anything that is wrong;</li>
+            <li>delete data we no longer need — although we must keep records of filings and payments for the
+                periods above;</li>
+            <li>restrict or object to how we use it;</li>
+            <li>give you a copy in a portable format.</li>
+        </ul>
+        <p>
+            To use any of these, contact [OWNER: support email address]. We answer within one month. If you are
+            not satisfied, you can complain to the Information Commissioner's Office at
+            <a href="https://ico.org.uk/make-a-complaint/" rel="noreferrer">ico.org.uk</a>.
+        </p>
+
+        <h2>Cookies and local storage</h2>
+        <p>
+            We set no advertising or analytics cookies. What we do store is described in our
+            <a href="/cookies">cookie notice</a>.
+        </p>
+
+        <h2>Changes</h2>
+        <p>
+            If we change how we handle personal data we will update this page and its date. If the change
+            matters to you, we will email the address on your account.
+        </p>
+    </main>
+
+    <!--footer-->
+</body>
+</html>

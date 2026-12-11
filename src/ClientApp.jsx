@@ -10,6 +10,7 @@ import {
 } from './lib/supabaseClient.js';
 import SignIn from './client/SignIn.jsx';
 import Cs01Flow from './client/cs01/Cs01Flow.jsx';
+import PortalFooter from './client/PortalFooter.jsx';
 
 // Public register data comes through our own proxy, which holds the Companies House
 // key on the server. Nothing in this file may contain a secret.
@@ -853,6 +854,7 @@ export default function ClientApp() {
 
                     </div>
                 </main>
+                <PortalFooter />
             </div>
         );
     }
@@ -1410,6 +1412,7 @@ export default function ClientApp() {
                     </div>
                 )}
             </main>
+            <PortalFooter />
         </div>
     );
 }
@@ -1890,6 +1893,33 @@ function PortalStyles() {
             }
 
             .cf-price-line { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: #0f172a; }
+
+            /* Shared footer (src/client/PortalFooter.jsx) */
+            .cf-footer {
+                margin-top: 40px;
+                border-top: 1px solid #e2e8f0;
+                background: #f8fafc;
+            }
+
+            .cf-footer-inner {
+                max-width: 1280px;
+                margin: 0 auto;
+                padding: 24px 24px 40px;
+                font-size: 13px;
+                color: #475569;
+            }
+
+            .cf-footer-line { margin: 0 0 8px; }
+            .cf-footer-notgov { max-width: 62ch; }
+
+            .cf-footer-nav {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px 16px;
+                margin: 12px 0 0;
+            }
+
+            .cf-footer-nav a { color: #2563eb; text-decoration: none; }
 
             /* KPI Cards (Matches Screenshot Bottom 3 Cards) */
             .cf-kpi-grid {

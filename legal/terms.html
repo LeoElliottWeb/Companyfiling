@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Terms of service · companyfiling.online</title>
+    <meta name="description" content="The terms on which companyfiling.online files a company's confirmation statement." />
+    <link rel="stylesheet" href="/legal/styles.css" />
+</head>
+<body>
+    <header class="cf-header">
+        <div class="cf-header-inner">
+            <a class="cf-brand" href="/info">
+                <svg viewBox="0 0 120 92" aria-hidden="true">
+                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="#1e3a8a" />
+                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="#1e3a8a" />
+                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="#0284c7" />
+                    <path d="M89 18v16h16z" fill="#14b8a6" />
+                </svg>
+                <span>companyfiling<span>.online</span></span>
+            </a>
+            <a class="cf-back" href="/info">← Back to the site</a>
+        </div>
+    </header>
+
+    <main class="cf-wrap">
+        <h1>Terms of service</h1>
+        <p class="cf-lead">Last updated 11 December 2026. These terms are between you and {{fact:legalName}}.</p>
+
+        <h2>Who we are</h2>
+        <p>
+            {{fact:legalName}} runs {{fact:tradingName}}. We are not Companies House and we are not part of the
+            UK government. You can file a confirmation statement yourself, directly with Companies House, for
+            £50.
+        </p>
+
+        <h2>What we do</h2>
+        <ul>
+            <li>We read your company's public register entry and show it to you.</li>
+            <li>We collect the information a confirmation statement needs today: your declarations, a registered
+                email address, and the personal codes for directors who still need to give one.</li>
+            <li>We send the statement to Companies House and tell you what it said.</li>
+            <li>We email you about your filing. Reminders are only sent if you have asked for them.</li>
+        </ul>
+
+        <h2>What we do not do</h2>
+        <ul>
+            <li>We do not file statements where something has changed. <!--ifnot:capabilities.changesSupported-->If
+                your SIC codes, share capital, shareholders or people with significant control have changed, contact
+                us before you pay, or file directly with Companies House.<!--endif:capabilities.changesSupported--></li>
+            <li>We do not verify anyone's identity ourselves, and we cannot obtain a personal code for a director.
+                Directors verify their own identity with Companies House.</li>
+            <li>We do not give legal, tax or accounting advice.</li>
+            <li>We cannot make Companies House accept a statement, or speed up its decision.</li>
+        </ul>
+
+        <h2>Your responsibilities</h2>
+        <ul>
+            <li>Give accurate information, and check the register details we show you.</li>
+            <li>Make sure you are a director of the company, or authorised by it, and entitled to use its
+                authentication code.</li>
+            <li>Keep the authentication code and the directors' personal codes confidential. Give them to us only
+                through this service, and never by email.</li>
+            <li>Use an email address for the company that is monitored.</li>
+        </ul>
+
+        <h2>Price and payment</h2>
+        <p>
+            The price is shown before you enter any information and again before you pay. It is £75 in total: the
+            £50 Companies House digital filing fee plus a £25 service fee. You pay once, by card, through Stripe.
+            There is no subscription. <!--if:vat.registered-->Our service fee includes VAT; the Companies House fee
+            is not subject to VAT.<!--endif:vat.registered--><!--ifnot:vat.registered-->No VAT is charged.<!--endif:vat.registered-->
+            Your card statement shows [OWNER: the Stripe account display name].
+        </p>
+
+        <h2>If Companies House rejects the statement</h2>
+        <p>
+            We tell you what went wrong in plain English and you can correct it and submit again. There is no extra
+            charge from us for a resubmission of the same statement.
+        </p>
+
+        <h2>Refunds</h2>
+        <!--if:refundPolicy-->
+        <p>{{fact:refundPolicy}}</p>
+        <!--endif:refundPolicy-->
+        <!--ifnot:refundPolicy-->
+        <p>[OWNER: write the refund policy, for example: "If we cannot file your statement, we refund our £25
+            service fee in full. The £50 Companies House fee is refunded only if Companies House has not processed
+            the filing."]</p>
+        <!--endif:refundPolicy-->
+        <p>
+            Nothing in these terms affects your statutory rights, including your right to cancel a distance
+            contract within 14 days. If we have already submitted the statement at your request before those 14
+            days are up, that right may not apply.
+        </p>
+
+        <h2>Our liability</h2>
+        <p>
+            We are responsible for our own service. We are not responsible for decisions Companies House makes, for
+            a rejection caused by information you gave us, or for a delay in the register updating. Where the law
+            allows us to limit it, our total liability to you is the amount you paid us for the filing concerned.
+            Nothing here limits liability for fraud or for death or personal injury caused by negligence.
+        </p>
+
+        <h2>Complaints and law</h2>
+        <p>
+            If something goes wrong, read <a href="/complaints">how to complain</a>. These terms are governed by
+            the law of England and Wales, and the courts of England and Wales have jurisdiction.
+            [OWNER: confirm the governing law if NoirSoft Ltd is registered elsewhere.]
+        </p>
+
+        <h2>Changes</h2>
+        <p>
+            We may change these terms. The version that applies to a filing is the one in force when you pay for
+            it, and we keep past versions available on request.
+        </p>
+    </main>
+
+    <!--footer-->
+</body>
+</html>

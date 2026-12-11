@@ -1,5 +1,7 @@
+import { resolve } from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import businessFacts from './vite-plugins/business-facts.js';
 
 export default defineConfig(({ mode }) => {
     // '' as the prefix loads every variable (not just VITE_*), so the dev proxy can
@@ -8,7 +10,21 @@ export default defineConfig(({ mode }) => {
     const chApiKey = env.COMPANIES_HOUSE_API_KEY;
 
     return {
-        plugins: [react()],
+        plugins: [react(), businessFacts()],
+        build: {
+            rollupOptions: {
+                // The legal pages are real pages, not part of the single-page app: they
+                // load without JavaScript and are linked from every footer.
+                input: {
+                    main: resolve(process.cwd(), 'index.html'),
+                    privacy: resolve(process.cwd(), 'legal/privacy.html'),
+                    terms: resolve(process.cwd(), 'legal/terms.html'),
+                    complaints: resolve(process.cwd(), 'legal/complaints.html'),
+                    cookies: resolve(process.cwd(), 'legal/cookies.html'),
+                    accessibility: resolve(process.cwd(), 'legal/accessibility.html'),
+                },
+            },
+        },
         server: {
             proxy: {
                 // Mirrors the /api/ch -> api/ch-proxy rewrite in vercel.json, so the

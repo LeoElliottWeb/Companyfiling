@@ -9,6 +9,30 @@
       "destination": "/api/ch-proxy?path=:path*"
     },
     {
+      "source": "/privacy",
+      "destination": "/legal/privacy.html"
+    },
+    {
+      "source": "/privacy.html",
+      "destination": "/legal/privacy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/legal/terms.html"
+    },
+    {
+      "source": "/complaints",
+      "destination": "/legal/complaints.html"
+    },
+    {
+      "source": "/cookies",
+      "destination": "/legal/cookies.html"
+    },
+    {
+      "source": "/accessibility",
+      "destination": "/legal/accessibility.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }

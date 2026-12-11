@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Complaints · companyfiling.online</title>
+    <meta name="description" content="How to raise a complaint about a filing or about this website, and what happens next." />
+    <link rel="stylesheet" href="/legal/styles.css" />
+</head>
+<body>
+    <header class="cf-header">
+        <div class="cf-header-inner">
+            <a class="cf-brand" href="/info">
+                <svg viewBox="0 0 120 92" aria-hidden="true">
+                    <path d="M8 44L34 19l22 20-4.8 5.2L34 28.5 12.8 49.2z" fill="#1e3a8a" />
+                    <path d="M16 40h7.5v30h10V52h13.5v22h-7.5V59.5h-1V77.5H16z" fill="#1e3a8a" />
+                    <path d="M55 18h34l16 16v43.5H61v-7.5h36.5V37H86V25.5H62.5V66H55z" fill="#0284c7" />
+                    <path d="M89 18v16h16z" fill="#14b8a6" />
+                </svg>
+                <span>companyfiling<span>.online</span></span>
+            </a>
+            <a class="cf-back" href="/info">← Back to the site</a>
+        </div>
+    </header>
+
+    <main class="cf-wrap">
+        <h1>Complaints</h1>
+        <p class="cf-lead">Most problems are fixed in one reply. Here is how to get yours looked at.</p>
+
+        <h2>How to complain</h2>
+        <p>
+            Email [OWNER: support email address] with the company number, the email address on your account, and
+            what went wrong. If you have a filing reference or the date you paid, include it.
+            <!--if:supportPhone-->You can also call {{fact:supportPhone}}.<!--endif:supportPhone-->
+            <!--if:supportHours-->Our hours are {{fact:supportHours}}.<!--endif:supportHours-->
+        </p>
+
+        <h2>What happens next</h2>
+        <ol>
+            <li>We acknowledge your complaint.
+                <!--if:responseTime-->We aim to reply {{fact:responseTime}}.<!--endif:responseTime-->
+                <!--ifnot:responseTime-->[OWNER: state the response time, for example "within 1 working day".]<!--endif:responseTime-->
+            </li>
+            <li>We look at what happened, including the order record and what Companies House told us.</li>
+            <li>We tell you what we found and what we will do about it. If we got something wrong, we will fix it
+                and, where a refund is due, pay it.</li>
+        </ol>
+
+        <h2>Things we cannot decide</h2>
+        <p>
+            We cannot review a decision by Companies House, change the register, or issue a personal code. Those
+            are matters for Companies House. We will still explain what it said and what to do next.
+        </p>
+
+        <h2>If you are still unhappy</h2>
+        <ul>
+            <li>
+                About how we handled your personal data: complain to the Information Commissioner's Office at
+                <a href="https://ico.org.uk/make-a-complaint/" rel="noreferrer">ico.org.uk</a>.
+            </li>
+            <li>
+                About anything else: you can ask for your complaint to be reviewed by the person responsible for
+                the service, and we will tell you who that is when you ask.
+            </li>
+        </ul>
+
+        <h2>Not Companies House</h2>
+        <p>
+            If you have received a letter or email that looks like it comes from Companies House, check it. We are a
+            private service, we do not imitate Companies House, and we never ask for payment by unusual means.
+            Companies House publishes guidance on
+            <a href="https://www.gov.uk/guidance/reporting-scams-pretending-to-be-from-companies-house" rel="noreferrer">reporting scams that pretend to be from Companies House</a>.
+        </p>
+    </main>
+
+    <!--footer-->
+</body>
+</html>
