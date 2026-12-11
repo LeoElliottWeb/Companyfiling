@@ -477,6 +477,10 @@
     flex-wrap: wrap;
 }
 
+.cf-card-narrow { max-width: 560px; }
+.cf-dl--spaced { margin-top: 16px; }
+.cf-auth-body--spaced { margin-top: 8px; }
+
 /* ── Filing flow (src/client/cs01) ── */
 .cf-task-list {
     list-style: none;

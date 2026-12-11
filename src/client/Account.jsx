@@ -14,7 +14,7 @@ export default function Account({
     onSignOutEverywhere,
 }) {
     return (
-        <div className="cf-card" style={{ maxWidth: 560 }}>
+        <div className="cf-card cf-card-narrow">
             <div className="cf-card-header">
                 <div>
                     <h2 className="cf-card-title">Account</h2>
@@ -36,7 +36,7 @@ export default function Account({
                 </div>
             )}
 
-            <dl className="cf-dl" style={{ marginTop: 16 }}>
+            <dl className="cf-dl cf-dl--spaced">
                 <div className="cf-dl-row">
                     <dt>Email address</dt>
                     <dd>{email || '—'}</dd>
@@ -49,7 +49,7 @@ export default function Account({
                 </div>
             </dl>
 
-            <form onSubmit={onEmailSubmit} className="cf-auth-body" style={{ marginTop: 8 }}>
+            <form onSubmit={onEmailSubmit} className="cf-auth-body cf-auth-body--spaced">
                 <div className="cf-field">
                     <label htmlFor="account-email">New email address</label>
                     <input
