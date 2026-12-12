@@ -133,14 +133,10 @@ li {
   font-size: 1.05rem;
 }
 
-.status {
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e3a8a;
-  border-radius: 10px;
-  padding: 14px 16px;
-  margin: 0 0 22px;
-  font-size: 0.95rem;
+.meta {
+  font-size: 0.8rem;
+  color: #64748b;
+  margin: 0 0 20px;
 }
 
 .back {

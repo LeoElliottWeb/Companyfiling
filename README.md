@@ -58,20 +58,23 @@ static files in `public/` (`privacy.html` … `contact.html`) sharing
 dev-server plugin rewrite them to the `.html` files. `/refund` replaces the
 interim `/refunds.html`, which now answers `301 → /refund`.
 
-**Every page carries `<!-- DRAFT – requires legal review -->` and is `noindex`.**
-The retention periods, refund triggers and complaint timeframes in them are
-proposals, not agreed policy — they must be reviewed before launch. Veriff is
-bundled in the client portal but its flow is unreachable, so it is deliberately
-not described in the privacy draft; add it only if that feature ships.
+These pages are published and indexable, and all seven URLs are listed in
+`sitemap.xml`. They describe what the site actually does, including the live
+Veriff identity check. The retention periods (6 years / 12 months / 24 months),
+the refund triggers, the 5 and 10 working-day complaint timeframes and the 5
+working-day refund handling are owner-chosen policy, not legal advice — update
+them if the process changes. `/refund` stays provisional until the final
+guarantee wording is agreed.
 
 ### Cookies
 
 Measured on the built page: no first-party cookies, no `localStorage` on the
 marketing pages. The only cookie is `__cf_bm` (30 min, Cloudflare bot
 protection) set by the Cal.com embed when the booking calendar loads; the client
-area stores its session in `localStorage` under `noirsoft_client_session`. All of
-that is strictly necessary, so there is **no cookie banner** — keep it that way
-unless analytics or advertising is added.
+area stores its session in `localStorage` under `noirsoft_client_session`, and
+the Veriff frame may store data on its own domain while an identity check is
+open. All of that is strictly necessary, so there is **no cookie banner** — keep
+it that way unless analytics or advertising is added.
 
 ## Development
 
