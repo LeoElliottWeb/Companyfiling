@@ -1561,27 +1561,22 @@ export default function ClientApp() {
                                     </p>
 
                                     <div className="cf-consult-team">
-                                        {/* TODO(owner): replace the placeholder circles with the real photos */}
                                         <div className="cf-consult-person">
-                                            <span className="cf-consult-avatar" aria-hidden="true">
-                                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                </svg>
+                                            <span className="cf-consult-avatar">
+                                                <img src="/info/team/norman-elliott.jpg" alt="Norman Elliott" width="40" height="40" loading="lazy" />
                                             </span>
                                             <span className="cf-consult-person-text">
-                                                <strong>Your filing specialist</strong>
-                                                <span>Photo &amp; name to follow</span>
+                                                <strong>Norman Elliott</strong>
+                                                <span>Filing specialist</span>
                                             </span>
                                         </div>
                                         <div className="cf-consult-person">
-                                            <span className="cf-consult-avatar" aria-hidden="true">
-                                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                                                </svg>
+                                            <span className="cf-consult-avatar">
+                                                <img src="/info/team/michael-berger.jpg" alt="Michael Berger" width="40" height="40" loading="lazy" />
                                             </span>
                                             <span className="cf-consult-person-text">
-                                                <strong>Your compliance advisor</strong>
-                                                <span>Photo &amp; name to follow</span>
+                                                <strong>Michael Berger</strong>
+                                                <span>Compliance advisor</span>
                                             </span>
                                         </div>
                                     </div>
@@ -2602,6 +2597,13 @@ function PortalStyles() {
                 border: 1px solid #cbd5e1;
                 background: #f1f5f9;
                 color: #94a3b8;
+            }
+
+            .cf-consult-avatar img {
+                width: 100%;
+                height: 100%;
+                object-fit: cover;
+                display: block;
             }
 
             .cf-consult-person-text {
