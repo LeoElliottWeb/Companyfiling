@@ -40,7 +40,7 @@ for company number 15337702):
 | VAT | Not VAT registered — so no VAT is added to the £75 fee |
 | ICO | Not registered with the Information Commissioner (owner is reviewing) |
 | Phone | None — no telephone number is published |
-| ACSP status / AML supervision | Not held, and not claimed anywhere on the site |
+| ACSP status | **Yes** — registered as a Companies House authorised agent (confirmed by the owner, 12 Dec 2026). Identities are verified in-house through Veriff. The supervisory body for AML is not named anywhere yet. |
 
 The registered office and support email are published in the schema.org
 `Organization` in `index.html`. **No `{{PLACEHOLDER}}` tokens are left in the
@@ -57,8 +57,9 @@ system has to keep:
 
 No telephone number is published; contact is by email or post only. The ICO and
 VAT statuses are recorded here for accuracy but are **not printed on the site**
-(owner's request, 12 Dec 2026). ACSP status and AML supervision are neither
-claimed nor denied anywhere.
+(owner's request, 12 Dec 2026). The ACSP status is stated on the site (identity
+section, About block, footer, Terms, Privacy); the AML supervisor is deliberately
+not named because it has not been supplied.
 
 ## Document pages
 
