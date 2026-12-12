@@ -158,6 +158,9 @@ export default function ClientApp() {
     const [veriffStatus, setVeriffStatus] = useState({});
     const [veriffMessage, setVeriffMessage] = useState(null);
     const veriffFrameRef = useRef(null);
+    // Personal codes of directors who verified on GOV.UK One Login themselves.
+    // Kept in memory only for this session — never written to storage.
+    const [personalCodes, setPersonalCodes] = useState({});
 
     // Confirmation statement preparation & Companies House auto-filing state
     const [cs01Confirmed, setCs01Confirmed] = useState(false);
@@ -244,6 +247,21 @@ export default function ClientApp() {
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
     const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
     const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
+
+    // A director is cleared to be filed when Veriff has verified them, or when
+    // they gave the personal code from their own GOV.UK One Login verification.
+    // Change ACCEPT_SUBMITTED_VERIFF to true to treat "submitted" (Veriff review
+    // pending) as good enough as well.
+    const ACCEPT_SUBMITTED_VERIFF = false;
+    const isDirectorCleared = (dir) => {
+        if (!dir?.name) return false;
+        const status = veriffStatus[dir.name];
+        if (status === 'verified') return true;
+        if (ACCEPT_SUBMITTED_VERIFF && status === 'submitted') return true;
+        return Boolean((personalCodes[dir.name] || '').trim());
+    };
+    const unverifiedDirectors = directors.filter((dir) => !isDirectorCleared(dir));
+    const allDirectorsCleared = directors.length === 0 || unverifiedDirectors.length === 0;
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
@@ -754,6 +772,17 @@ export default function ClientApp() {
             setCs01FilingMessage({
                 type: 'error',
                 text: 'Please tick the confirmation box to approve the details before filing.',
+            });
+            return;
+        }
+
+        // ACSP gate: never submit a statement while a director is unverified.
+        if (!allDirectorsCleared) {
+            setCs01FilingMessage({
+                type: 'error',
+                text: `Every director needs a verified identity or a personal code before we can file. Still missing: ${unverifiedDirectors
+                    .map((dir) => dir.name)
+                    .join(', ')}.`,
             });
             return;
         }
@@ -1785,11 +1814,14 @@ export default function ClientApp() {
                                         <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
                                         <p className="cf-card-desc">
                                             Your identity is checked by our provider Veriff, directly in the browser.
+                                            Already verified through GOV.UK One Login? Enter your personal code instead.
                                         </p>
                                     </div>
                                 </div>
                                 <div>
-                                    {anyVeriffVerified ? (
+                                    {allDirectorsCleared && directors.length > 0 ? (
+                                        <span className="cf-status-chip cf-status-green">✓ Cleared to file</span>
+                                    ) : anyVeriffVerified ? (
                                         <span className="cf-status-chip cf-status-green">✓ Identity Verified</span>
                                     ) : anyVeriffSubmitted ? (
                                         <span className="cf-status-chip cf-status-blue">Submitted (Awaiting Review)</span>
@@ -1801,8 +1833,9 @@ export default function ClientApp() {
 
                             {directors.length > 0 && (
                                 <div className="cf-veriff-list">
-                                    {directors.map((dir) => {
+                                    {directors.map((dir, index) => {
                                         const st = veriffStatus[dir.name] || 'idle';
+                                        const codeEntered = Boolean((personalCodes[dir.name] || '').trim());
                                         return (
                                             <div key={dir.name} className="cf-veriff-row">
                                                 <div>
@@ -1810,10 +1843,34 @@ export default function ClientApp() {
                                                     <div className="cf-veriff-sub">
                                                         {dir.role} • Appointed {formatDate(dir.appointed_on)}
                                                     </div>
+                                                    {st !== 'verified' && (
+                                                        <div className="cf-personal-code">
+                                                            <label htmlFor={`personal-code-${index}`}>
+                                                                Already verified on GOV.UK? Enter the personal code
+                                                            </label>
+                                                            <input
+                                                                id={`personal-code-${index}`}
+                                                                className="cf-input"
+                                                                type="text"
+                                                                autoComplete="off"
+                                                                spellCheck="false"
+                                                                value={personalCodes[dir.name] || ''}
+                                                                onChange={(event) =>
+                                                                    setPersonalCodes((prev) => ({
+                                                                        ...prev,
+                                                                        [dir.name]: event.target.value,
+                                                                    }))
+                                                                }
+                                                                placeholder="Personal code"
+                                                            />
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <div className="cf-veriff-actions">
                                                     {st === 'verified' ? (
                                                         <span className="cf-status-chip cf-status-green">✓ Verified</span>
+                                                    ) : codeEntered ? (
+                                                        <span className="cf-status-chip cf-status-green">Code entered</span>
                                                     ) : st === 'submitted' ? (
                                                         <span className="cf-status-chip cf-status-blue">Submitted</span>
                                                     ) : (
@@ -1834,6 +1891,12 @@ export default function ClientApp() {
                                             </div>
                                         );
                                     })}
+                                    {!allDirectorsCleared && (
+                                        <p className="cf-veriff-hint">
+                                            Filing stays blocked until every director is verified or has a personal
+                                            code entered here.
+                                        </p>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -2873,6 +2936,32 @@ function PortalStyles() {
                 font-size: 12px;
                 color: #64748b;
                 margin-top: 2px;
+            }
+
+            .cf-personal-code {
+                margin-top: 10px;
+            }
+
+            .cf-personal-code label {
+                display: block;
+                font-size: 11px;
+                font-weight: 600;
+                text-transform: uppercase;
+                letter-spacing: 0.04em;
+                color: #64748b;
+                margin-bottom: 4px;
+            }
+
+            .cf-personal-code .cf-input {
+                padding: 7px 10px;
+                font-size: 13px;
+                max-width: 260px;
+            }
+
+            .cf-veriff-hint {
+                margin-top: 10px;
+                font-size: 12px;
+                color: #b45309;
             }
 
             .cf-review-grid {
