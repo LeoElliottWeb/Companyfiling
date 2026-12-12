@@ -1567,7 +1567,7 @@ export default function ClientApp() {
                                             </span>
                                             <span className="cf-consult-person-text">
                                                 <strong>Norman Elliott</strong>
-                                                <span>Filing specialist</span>
+                                                <span>Co-founder &amp; developer</span>
                                             </span>
                                         </div>
                                         <div className="cf-consult-person">
@@ -1576,7 +1576,7 @@ export default function ClientApp() {
                                             </span>
                                             <span className="cf-consult-person-text">
                                                 <strong>Michael Berger</strong>
-                                                <span>Compliance advisor</span>
+                                                <span>Co-founder &amp; developer</span>
                                             </span>
                                         </div>
                                     </div>
