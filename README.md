@@ -39,14 +39,16 @@ for company number 15337702):
 | Support email | support@noirsoft.net (the public contact address — `sales@noirsoft.net` is only the internal/admin login) |
 | VAT | Not VAT registered — so no VAT is added to the £75 fee |
 | ICO | Not registered with the Information Commissioner (owner is reviewing) |
-| Phone | Not supplied — the footer prints `{{PHONE}}` until it is |
+| Phone | None — no telephone number is published |
 | ACSP status / AML supervision | Not held, and not claimed anywhere on the site |
 
 The registered office and support email are published in the schema.org
 `Organization` in `index.html`. Anything still unknown stays a
-`{{PLACEHOLDER}}` token instead of a guess: `{{PHONE}}`, plus
-`{{ACSP_STATUS}}`, `{{AML_SUPERVISOR}}` and `{{TEAM_NAMES}}` for the trust
-pages that are still to be written.
+`{{PLACEHOLDER}}` token instead of a guess: `{{ACSP_STATUS}}`, `{{AML_SUPERVISOR}}`
+and `{{TEAM_NAMES}}` for the trust pages that are still to be written. No
+telephone number and no placeholder for one are published anywhere: contact is
+by email or post only. The ICO and VAT statuses are recorded here for accuracy
+but are **not printed on the site** (owner's request, 12 Dec 2026).
 
 ## Document pages
 
