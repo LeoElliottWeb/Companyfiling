@@ -36,10 +36,10 @@ for company number 15337702):
 | Company number | 15337702 |
 | Incorporated | 9 December 2023 |
 | Registered office | 45 St Marys Road, London, W5 5RG |
-| Support email | sales@noirsoft.net |
+| Support email | support@noirsoft.net (the public contact address — `sales@noirsoft.net` is only the internal/admin login) |
 | VAT | Not VAT registered — so no VAT is added to the £75 fee |
 | ICO | Not registered with the Information Commissioner (owner is reviewing) |
-| Phone | Not supplied |
+| Phone | Not supplied — the footer prints `{{PHONE}}` until it is |
 | ACSP status / AML supervision | Not held, and not claimed anywhere on the site |
 
 The registered office and support email are published in the schema.org
@@ -47,6 +47,17 @@ The registered office and support email are published in the schema.org
 `{{PLACEHOLDER}}` token instead of a guess: `{{PHONE}}`, plus
 `{{ACSP_STATUS}}`, `{{AML_SUPERVISOR}}` and `{{TEAM_NAMES}}` for the trust
 pages that are still to be written.
+
+## Document pages
+
+`public/privacy.html`, `terms.html`, `refunds.html`, `cookies.html`,
+`complaints.html` and `contact.html` are linked from the footer and share
+`public/legal.css`. **The five policy pages are honest placeholders** — they say
+what the finished document will cover and point at the support address; they are
+`noindex` and must be replaced with real legal text before launch. `contact.html`
+already carries the real contact details (email, registered office, company
+number). The previous `privacy.html` was a leftover policy for a different
+service (a chess app) and has been removed.
 
 ## Development
 
