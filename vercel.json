@@ -1,20 +1,77 @@
 {
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "companyfiling.online" }],
+      "destination": "https://www.companyfiling.online/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/info",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/index.html",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/:path*",
+      "destination": "/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/ClientApp.jsx",
+      "destination": "/client",
+      "statusCode": 301
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/ch/:path*",
       "destination": "https://api.company-information.service.gov.uk/:path*"
     },
     {
-      "source": "/info",
-      "destination": "/info/index.html"
+      "source": "/client",
+      "destination": "/client.html"
     },
     {
-      "source": "/info/",
-      "destination": "/info/index.html"
+      "source": "/client/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/start",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/start/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/admin",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/scraper",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/scraper/:path*",
+      "destination": "/client.html"
     },
     {
       "source": "/(.*)",
-      "destination": "/index.html"
+      "destination": "/client.html"
     }
   ]
 }

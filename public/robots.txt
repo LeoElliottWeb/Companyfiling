@@ -1,0 +1,12 @@
+# https://www.companyfiling.online/robots.txt
+User-agent: *
+Allow: /
+
+# Client area and internal tools are not public content.
+Disallow: /client
+Disallow: /start
+Disallow: /admin
+Disallow: /scraper
+Disallow: /api/
+
+Sitemap: https://www.companyfiling.online/sitemap.xml

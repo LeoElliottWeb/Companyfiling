@@ -62,7 +62,7 @@ function mapDbVeriffStatus(dbStatus) {
 // Reusable Brand Logo matching companyfiling.online
 function BrandLogo() {
     return (
-        <a href="/info" className="cf-brand">
+        <a href="/" className="cf-brand">
             <div className="cf-logo-box">
                 <svg viewBox="0 0 120 92" width="100%" height="100%" role="img" aria-label="companyfiling.online logo">
                     <defs>
@@ -1132,7 +1132,7 @@ export default function ClientApp() {
                 <header className="cf-navbar">
                     <div className="cf-nav-inner">
                         <BrandLogo />
-                        <a href="/info" className="cf-btn cf-btn-secondary">
+                        <a href="/" className="cf-btn cf-btn-secondary">
                             ← Back to Overview
                         </a>
                     </div>
@@ -1158,9 +1158,9 @@ export default function ClientApp() {
                             <div className="cf-auth-body">
                                 <h1 className="cf-auth-title">Company Details Required</h1>
                                 <p className="cf-auth-subtitle">
-                                    Please enter your UK company number and email address on the info page to launch your client portal.
+                                    Please enter your UK company number and email address on the home page to launch your client portal.
                                 </p>
-                                <a href="/info#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
+                                <a href="/#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
                                     Go to Company Lookup →
                                 </a>
                             </div>
@@ -1563,7 +1563,7 @@ export default function ClientApp() {
                                     <div className="cf-consult-team">
                                         <div className="cf-consult-person">
                                             <span className="cf-consult-avatar">
-                                                <img src="/info/team/norman-elliott.jpg" alt="Norman Elliott" width="40" height="40" loading="lazy" />
+                                                <img src="/team/norman-elliott.jpg" alt="Norman Elliott" width="40" height="40" loading="lazy" />
                                             </span>
                                             <span className="cf-consult-person-text">
                                                 <strong>Norman Elliott</strong>
@@ -1572,7 +1572,7 @@ export default function ClientApp() {
                                         </div>
                                         <div className="cf-consult-person">
                                             <span className="cf-consult-avatar">
-                                                <img src="/info/team/michael-berger.jpg" alt="Michael Berger" width="40" height="40" loading="lazy" />
+                                                <img src="/team/michael-berger.jpg" alt="Michael Berger" width="40" height="40" loading="lazy" />
                                             </span>
                                             <span className="cf-consult-person-text">
                                                 <strong>Michael Berger</strong>

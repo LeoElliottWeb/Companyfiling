@@ -1,13 +1,69 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import dns from 'node:dns';
+import { fileURLToPath } from 'node:url';
 
 // Force Node.js to use Cloudflare's DNS to bypass local network issues
 dns.setDefaultResultOrder('ipv4first');
 dns.setServers(['1.1.1.1', '8.8.8.8']);
 
+// Routes that belong to the client portal / admin / scraper single-page app.
+// In production vercel.json rewrites the same prefixes to /client.html.
+const SPA_PREFIXES = ['/client', '/start', '/admin', '/scraper'];
+
+// Old location of the marketing page (it used to live under /info/).
+const MOVED_PREFIX = '/info';
+
+/**
+ * Dev-server parity with vercel.json:
+ *  - "/" serves the static landing page (index.html) with no redirect;
+ *  - SPA prefixes are served by client.html instead of the landing page;
+ *  - /info/* answers with the same permanent redirects as production.
+ * Installed before Vite's own middlewares so the URL is rewritten before the
+ * html fallback decides which document to send.
+ */
+function routingParity() {
+    return {
+        name: 'routing-parity',
+        configureServer(server) {
+            server.middlewares.use((req, res, next) => {
+                if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+
+                const [pathname, search] = (req.url || '/').split('?');
+                const query = search ? `?${search}` : '';
+
+                if (pathname === MOVED_PREFIX || pathname === `${MOVED_PREFIX}/` || pathname === `${MOVED_PREFIX}/index.html`) {
+                    res.writeHead(301, { Location: `/${query}` });
+                    return res.end();
+                }
+                if (pathname.startsWith(`${MOVED_PREFIX}/`)) {
+                    res.writeHead(301, { Location: `${pathname.slice(MOVED_PREFIX.length)}${query}` });
+                    return res.end();
+                }
+
+                const isSpaRoute = SPA_PREFIXES.some(
+                    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+                );
+                if (isSpaRoute) {
+                    req.url = `/client.html${query}`;
+                }
+                return next();
+            });
+        },
+    };
+}
+
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), tailwindcss(), routingParity()],
+    build: {
+        rollupOptions: {
+            input: {
+                landing: fileURLToPath(new URL('./index.html', import.meta.url)),
+                client: fileURLToPath(new URL('./client.html', import.meta.url)),
+            },
+        },
+    },
     server: {
         proxy: {
             '/api/supabase': {
