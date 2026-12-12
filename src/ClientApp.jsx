@@ -1784,7 +1784,7 @@ export default function ClientApp() {
                                     <div>
                                         <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
                                         <p className="cf-card-desc">
-                                            Complete quick UK Companies House ECCTA identity verification directly in-browser.
+                                            Your identity is checked by our provider Veriff, directly in the browser.
                                         </p>
                                     </div>
                                 </div>
