@@ -195,8 +195,8 @@
     <!-- 2b. TRUST & FREE CONSULTATION (CAL.COM BOOKING)                     -->
     <!--                                                                     -->
     <!-- OWNER TODOs:                                                        -->
-    <!--   1. Booking handle: change CAL_LINK in the script at the bottom of  -->
-    <!--      this file (currently the placeholder `companyfiling/consultation`). -->
+    <!--   1. Booking: CAL_LINK in the script at the bottom of this file is    -->
+    <!--      the live Cal.com event type `michael-berger-3t4gnk/15min`.      -->
     <!--   2. Team photos: replace each `<div data-team-photo>` placeholder   -->
     <!--      with `<img src="/info/team/<name>.jpg" alt="<name>" class="h-full w-full object-cover" />` -->
     <!--      and fill in the name/role lines in the two cards below.        -->
@@ -291,18 +291,12 @@
 
               <p id="cal-status" class="mt-3 hidden rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800" role="status"></p>
 
-              <a id="book-call-link" href="https://cal.com/companyfiling/consultation" target="_blank" rel="noopener noreferrer" class="mt-4 inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800">
+              <a id="book-call-link" href="https://cal.com/michael-berger-3t4gnk/15min" target="_blank" rel="noopener noreferrer" class="mt-4 inline-flex items-center justify-center gap-1.5 text-sm font-semibold text-blue-700 hover:text-blue-800">
                 Open the booking page in a new tab
                 <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                 </svg>
               </a>
-
-              <p id="cal-fallback" class="mt-4 hidden text-sm text-slate-600">
-                Online booking is being set up. Email
-                <a href="mailto:Sales@NoirSoft.net?subject=Free%2015-minute%20consultation" class="font-semibold text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-800">Sales@NoirSoft.net</a>
-                and we'll arrange a free 15-minute call.
-              </p>
 
               <p class="mt-4 text-xs leading-relaxed text-slate-500">
                 Powered by Cal.com. Times are shown in your local timezone; loading the calendar connects to cal.com.
@@ -1036,19 +1030,14 @@
       }
 
       // 4. Cal.com booking (click-to-load: no third-party request until asked)
-      //    OWNER TODO: replace CAL_LINK with your real Cal.com event type.
-      const CAL_LINK = 'companyfiling/consultation';
-      const CAL_PLACEHOLDER = 'companyfiling/consultation';
-      const CAL_FALLBACK_MAILTO = 'mailto:Sales@NoirSoft.net?subject=Free%2015-minute%20consultation';
+      const CAL_LINK = 'michael-berger-3t4gnk/15min';
       const CAL_NAMESPACE = 'consultation';
-      const calConfigured = CAL_LINK !== CAL_PLACEHOLDER;
 
       const bookBtn = document.getElementById('book-call-btn');
       const bookBtnLabel = document.getElementById('book-call-btn-label');
       const bookLink = document.getElementById('book-call-link');
       const calInline = document.getElementById('cal-inline');
       const calStatus = document.getElementById('cal-status');
-      const calFallback = document.getElementById('cal-fallback');
       let calInitialised = false;
 
       // Official Cal.com embed loader (queue calls until embed.js has loaded).
@@ -1086,20 +1075,9 @@
       }
 
       if (bookBtn && calInline) {
-        if (calConfigured) {
-          if (bookLink) bookLink.href = `https://cal.com/${CAL_LINK}`;
-        } else {
-          // Placeholder handle: never show visitors a broken calendar.
-          if (bookLink) bookLink.classList.add('hidden');
-          if (calFallback) calFallback.classList.remove('hidden');
-          if (bookBtnLabel) bookBtnLabel.textContent = 'Request a call by email';
-        }
+        if (bookLink) bookLink.href = `https://cal.com/${CAL_LINK}`;
 
         bookBtn.addEventListener('click', () => {
-          if (!calConfigured) {
-            window.location.href = CAL_FALLBACK_MAILTO;
-            return;
-          }
           if (bookBtn.getAttribute('aria-expanded') === 'true' && calInitialised) {
             calInline.scrollIntoView({ behavior: 'smooth', block: 'center' });
             return;
