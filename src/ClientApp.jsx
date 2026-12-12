@@ -19,6 +19,9 @@ const STRIPE_CHECKOUT_URL =
 const FILE_CS01_URL =
     import.meta.env.VITE_FILE_CS01_URL || `${SUPABASE_URL}/functions/v1/file-confirmation-statement`;
 
+// Free 15-minute consultation (same Cal.com event as the marketing page)
+const CAL_BOOKING_URL = 'https://cal.com/michael-berger-3t4gnk/15min';
+
 const CLIENT_STORAGE_KEY = 'noirsoft_client_session';
 
 // Hash password using Web Crypto API (SHA-256)
@@ -1448,6 +1451,14 @@ export default function ClientApp() {
                         ) : (
                             <span className="cf-status-chip cf-status-green">✓ CS01 Filed &amp; Up to Date</span>
                         )}
+                        <a
+                            href={CAL_BOOKING_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="cf-btn cf-btn-secondary"
+                        >
+                            Book a free 15-min call
+                        </a>
                     </div>
                 </section>
 
@@ -1535,6 +1546,60 @@ export default function ClientApp() {
                                 </div>
                             </div>
                         </div>
+
+                        {/* Free consultation (Cal.com) */}
+                        <section className="cf-card cf-consult-card" aria-labelledby="consult-title">
+                            <div className="cf-card-split">
+                                <div>
+                                    <span className="cf-eyebrow text-emerald">Free 15-minute consultation</span>
+                                    <h2 id="consult-title" className="cf-card-title">
+                                        Questions before you file? Talk to a real person.
+                                    </h2>
+                                    <p className="cf-card-desc">
+                                        Not sure what counts as a change, or whether you need our help at all? Book a free,
+                                        no-obligation call with the two people who run companyfiling.online.
+                                    </p>
+
+                                    <div className="cf-consult-team">
+                                        {/* TODO(owner): replace the placeholder circles with the real photos */}
+                                        <div className="cf-consult-person">
+                                            <span className="cf-consult-avatar" aria-hidden="true">
+                                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                </svg>
+                                            </span>
+                                            <span className="cf-consult-person-text">
+                                                <strong>Your filing specialist</strong>
+                                                <span>Photo &amp; name to follow</span>
+                                            </span>
+                                        </div>
+                                        <div className="cf-consult-person">
+                                            <span className="cf-consult-avatar" aria-hidden="true">
+                                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                                                </svg>
+                                            </span>
+                                            <span className="cf-consult-person-text">
+                                                <strong>Your compliance advisor</strong>
+                                                <span>Photo &amp; name to follow</span>
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="cf-card-actions cf-consult-actions">
+                                    <a
+                                        href={CAL_BOOKING_URL}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="cf-btn cf-btn-emerald"
+                                    >
+                                        Book a free call →
+                                    </a>
+                                    <span className="cf-consult-note">15 minutes · free · no obligation</span>
+                                </div>
+                            </div>
+                        </section>
 
                         {/* Two-Column Company Details Grid */}
                         <div className="cf-two-col">
@@ -2500,6 +2565,74 @@ function PortalStyles() {
                 background: linear-gradient(to right, #ffffff, #f8fbff);
             }
 
+            .cf-hero-cta-group {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 10px;
+            }
+
+            /* Free consultation card (Cal.com) */
+            .cf-consult-card {
+                border-color: #a7f3d0;
+                background: linear-gradient(to right, #ffffff, #f7fffb);
+            }
+
+            .cf-consult-team {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 10px 20px;
+                margin-top: 14px;
+            }
+
+            .cf-consult-person {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+            }
+
+            .cf-consult-avatar {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 40px;
+                height: 40px;
+                flex-shrink: 0;
+                overflow: hidden;
+                border-radius: 999px;
+                border: 1px solid #cbd5e1;
+                background: #f1f5f9;
+                color: #94a3b8;
+            }
+
+            .cf-consult-person-text {
+                display: flex;
+                flex-direction: column;
+                font-size: 12px;
+                line-height: 1.3;
+                color: #64748b;
+            }
+
+            .cf-consult-person-text strong {
+                font-size: 13px;
+                color: #0f172a;
+            }
+
+            .cf-consult-actions {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 6px;
+            }
+
+            .cf-consult-actions .cf-btn {
+                white-space: nowrap;
+            }
+
+            .cf-consult-note {
+                font-size: 12px;
+                color: #64748b;
+            }
+
             .cf-card-split {
                 display: flex;
                 flex-wrap: wrap;
@@ -2822,6 +2955,38 @@ function PortalStyles() {
                 }
                 .cf-two-col, .cf-review-grid {
                     grid-template-columns: 1fr;
+                }
+                .cf-consult-actions {
+                    align-items: stretch;
+                    width: 100%;
+                }
+                .cf-consult-actions .cf-btn {
+                    width: 100%;
+                }
+                .cf-consult-note {
+                    text-align: center;
+                }
+                /* Keep the navbar inside the viewport on phones */
+                .cf-nav-inner {
+                    gap: 10px;
+                    padding: 10px 16px;
+                }
+                .cf-brand {
+                    min-width: 0;
+                }
+                .cf-logo-box {
+                    width: 46px;
+                    height: 38px;
+                    flex-shrink: 0;
+                }
+                .cf-brand-text {
+                    font-size: 16px;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                .cf-nav-actions {
+                    flex-shrink: 0;
                 }
             }
         `}</style>
