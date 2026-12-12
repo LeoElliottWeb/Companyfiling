@@ -28,7 +28,10 @@
   <link rel="apple-touch-icon" href="/icon-256.png" />
 
   <!-- Tailwind is compiled at build time (src/landing.css) and Inter is
-       self-hosted: the page needs no CDN and no third-party font request. -->
+       self-hosted: the page needs no CDN and no third-party font request.
+       The preload starts the font before the stylesheet is parsed, which
+       removes the layout shift caused by the font swap. -->
+  <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/src/landing.css" />
 
   <!-- Structured data: who runs this site, and the legal entity behind it. -->
@@ -494,7 +497,7 @@
                   <div class="rounded-lg border border-emerald-200 bg-emerald-50/70 p-4 flex items-center justify-between">
                     <div>
                       <p class="text-xs font-bold uppercase tracking-wider text-emerald-800">Annual Money Saved</p>
-                      <p class="text-xs text-emerald-700/80 mt-0.5">Direct reduction in filing fees</p>
+                      <p class="text-xs text-emerald-800 mt-0.5">Direct reduction in filing fees</p>
                     </div>
                     <p id="output-money-saved" class="text-xl sm:text-2xl font-extrabold text-emerald-700 tabular-nums">
                       £75
@@ -504,7 +507,7 @@
                   <div class="rounded-lg border border-blue-200 bg-blue-50/70 p-4 flex items-center justify-between">
                     <div>
                       <p class="text-xs font-bold uppercase tracking-wider text-blue-800">Total Hours Reclaimed</p>
-                      <p class="text-xs text-blue-700/80 mt-0.5">Approve CS01 in under 2 mins</p>
+                      <p class="text-xs text-blue-800 mt-0.5">Approve CS01 in under 2 mins</p>
                     </div>
                     <p id="output-hours-reclaimed" class="text-xl sm:text-2xl font-extrabold text-blue-700 tabular-nums">
                       3 hrs
