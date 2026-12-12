@@ -43,12 +43,22 @@ for company number 15337702):
 | ACSP status / AML supervision | Not held, and not claimed anywhere on the site |
 
 The registered office and support email are published in the schema.org
-`Organization` in `index.html`. Anything still unknown stays a
-`{{PLACEHOLDER}}` token instead of a guess: `{{ACSP_STATUS}}`, `{{AML_SUPERVISOR}}`
-and `{{TEAM_NAMES}}` for the trust pages that are still to be written. No
-telephone number and no placeholder for one are published anywhere: contact is
-by email or post only. The ICO and VAT statuses are recorded here for accuracy
-but are **not printed on the site** (owner's request, 12 Dec 2026).
+`Organization` in `index.html`. **No `{{PLACEHOLDER}}` tokens are left in the
+published pages.** The values that replaced them are commitments the rest of the
+system has to keep:
+
+| Promise on the site | Where |
+| --- | --- |
+| Receipt emailed "usually within a few minutes" of acceptance | benefits card |
+| Authentication code stored encrypted at rest, deleted once the filing is accepted and the receipt sent | `#your-data` |
+| Hosting: Vercel (site) and Supabase (database) | `#your-data` |
+| Support answered within one working day, Mon–Fri 9am–5pm UK time | `#about` |
+| Rejected because of our error: correct and resubmit free, or refund the £25 | pricing band, `/refund` |
+
+No telephone number is published; contact is by email or post only. The ICO and
+VAT statuses are recorded here for accuracy but are **not printed on the site**
+(owner's request, 12 Dec 2026). ACSP status and AML supervision are neither
+claimed nor denied anywhere.
 
 ## Document pages
 
