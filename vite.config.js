@@ -15,6 +15,16 @@ const SPA_PREFIXES = ['/client', '/start', '/admin', '/scraper'];
 // Old location of the marketing page (it used to live under /info/).
 const MOVED_PREFIX = '/info';
 
+// Document pages stored as static files but linked without ".html".
+const DOC_ROUTES = {
+    '/privacy': '/privacy.html',
+    '/terms': '/terms.html',
+    '/refund': '/refund.html',
+    '/cookies': '/cookies.html',
+    '/complaints': '/complaints.html',
+    '/contact': '/contact.html',
+};
+
 /**
  * Dev-server parity with vercel.json:
  *  - "/" serves the static landing page (index.html) with no redirect;
@@ -33,6 +43,11 @@ function routingParity() {
                 const [pathname, search] = (req.url || '/').split('?');
                 const query = search ? `?${search}` : '';
 
+                if (pathname === '/refunds.html') {
+                    res.writeHead(301, { Location: `/refund${query}` });
+                    return res.end();
+                }
+
                 if (pathname === MOVED_PREFIX || pathname === `${MOVED_PREFIX}/` || pathname === `${MOVED_PREFIX}/index.html`) {
                     res.writeHead(301, { Location: `/${query}` });
                     return res.end();
@@ -40,6 +55,12 @@ function routingParity() {
                 if (pathname.startsWith(`${MOVED_PREFIX}/`)) {
                     res.writeHead(301, { Location: `${pathname.slice(MOVED_PREFIX.length)}${query}` });
                     return res.end();
+                }
+
+                const docFile = DOC_ROUTES[pathname];
+                if (docFile) {
+                    req.url = `${docFile}${query}`;
+                    return next();
                 }
 
                 const isSpaRoute = SPA_PREFIXES.some(

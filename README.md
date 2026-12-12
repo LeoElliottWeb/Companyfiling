@@ -52,14 +52,26 @@ but are **not printed on the site** (owner's request, 12 Dec 2026).
 
 ## Document pages
 
-`public/privacy.html`, `terms.html`, `refunds.html`, `cookies.html`,
-`complaints.html` and `contact.html` are linked from the footer and share
-`public/legal.css`. **The five policy pages are honest placeholders** — they say
-what the finished document will cover and point at the support address; they are
-`noindex` and must be replaced with real legal text before launch. `contact.html`
-already carries the real contact details (email, registered office, company
-number). The previous `privacy.html` was a leftover policy for a different
-service (a chess app) and has been removed.
+`/privacy`, `/terms`, `/refund`, `/cookies`, `/complaints` and `/contact` are
+static files in `public/` (`privacy.html` … `contact.html`) sharing
+`public/legal.css`; the footer links the clean URLs and `vercel.json` plus the
+dev-server plugin rewrite them to the `.html` files. `/refund` replaces the
+interim `/refunds.html`, which now answers `301 → /refund`.
+
+**Every page carries `<!-- DRAFT – requires legal review -->` and is `noindex`.**
+The retention periods, refund triggers and complaint timeframes in them are
+proposals, not agreed policy — they must be reviewed before launch. Veriff is
+bundled in the client portal but its flow is unreachable, so it is deliberately
+not described in the privacy draft; add it only if that feature ships.
+
+### Cookies
+
+Measured on the built page: no first-party cookies, no `localStorage` on the
+marketing pages. The only cookie is `__cf_bm` (30 min, Cloudflare bot
+protection) set by the Cal.com embed when the booking calendar loads; the client
+area stores its session in `localStorage` under `noirsoft_client_session`. All of
+that is strictly necessary, so there is **no cookie banner** — keep it that way
+unless analytics or advertising is added.
 
 ## Development
 

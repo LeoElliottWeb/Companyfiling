@@ -161,3 +161,38 @@ li {
 .site-footer p {
   margin: 0 0 4px;
 }
+
+/* Tables in the privacy and cookie policies */
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 18px;
+}
+table {
+  width: 100%;
+  min-width: 30rem;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+th,
+td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+th {
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+td {
+  color: var(--muted);
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  background: #f1f5f9;
+  padding: 1px 4px;
+  border-radius: 4px;
+}

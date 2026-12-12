@@ -2111,7 +2111,14 @@ export default function ClientApp() {
 function PortalStyles() {
     return (
         <style>{`
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+            /* Inter is self-hosted in /public/fonts — no request to Google Fonts. */
+            @font-face {
+                font-family: 'Inter';
+                font-style: normal;
+                font-weight: 400 800;
+                font-display: swap;
+                src: url('/fonts/inter-latin.woff2') format('woff2');
+            }
 
             .cf-portal-root {
                 min-height: 100vh;

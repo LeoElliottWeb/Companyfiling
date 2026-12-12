@@ -30,12 +30,41 @@
       "source": "/ClientApp.jsx",
       "destination": "/client",
       "statusCode": 301
+    },
+    {
+      "source": "/refunds.html",
+      "destination": "/refund",
+      "statusCode": 301
     }
   ],
   "rewrites": [
     {
       "source": "/api/ch/:path*",
       "destination": "https://api.company-information.service.gov.uk/:path*"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms.html"
+    },
+    {
+      "source": "/refund",
+      "destination": "/refund.html"
+    },
+    {
+      "source": "/cookies",
+      "destination": "/cookies.html"
+    },
+    {
+      "source": "/complaints",
+      "destination": "/complaints.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/contact.html"
     },
     {
       "source": "/client",

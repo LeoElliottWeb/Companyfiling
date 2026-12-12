@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, follow" />
   <title>Cookie Policy — companyfiling.online</title>
+  <link rel="canonical" href="https://www.companyfiling.online/cookies" />
   <link rel="icon" type="image/png" sizes="256x256" href="/icon-256.png" />
   <link rel="stylesheet" href="/legal.css" />
 </head>
 <body>
+<!-- DRAFT – requires legal review -->
   <header class="site-header">
     <div class="inner">
       <a class="brand" href="/">
@@ -21,10 +23,9 @@
   <main>
     <article class="page">
       <h1>Cookie Policy</h1>
-
       <p class="status">
-        This page is being written and is not published yet. Nothing here should be
-        read as our cookie policy.
+        Last updated 12 December 2026. This is a draft and has not been legally
+        reviewed.
       </p>
 
       <p class="lede">
@@ -32,22 +33,77 @@
         are not Companies House or a government body.
       </p>
 
-      <p>The published policy will list, for each thing we store on your device:</p>
-      <ul>
-        <li>its name and what it is for;</li>
-        <li>whether it is strictly necessary (for example keeping you signed in to the client area) or optional;</li>
-        <li>how long it lasts, and whether it is set by us or by a service we embed, such as the booking calendar.</li>
-      </ul>
-
+      <h2>1. No marketing cookies, no banner</h2>
       <p>
-        The marketing pages are built to work without any of this — but the client
-        area and the booking calendar need a small amount of local storage to
-        function, and the policy will say exactly what.
+        We do not use advertising, analytics or social-media cookies, and there is no
+        tracking pixel on this site. Because nothing here is optional, we do not show
+        a cookie banner asking you to accept or reject anything: there is nothing to
+        reject.
       </p>
 
+      <h2>2. What this website stores</h2>
       <p>
-        Questions in the meantime:
-        <a href="mailto:support@noirsoft.net">support@noirsoft.net</a>.
+        The marketing pages are plain HTML and CSS. They set no cookies and use no
+        local storage.
+      </p>
+      <p>
+        The one exception is the booking calendar further down the home page. It is
+        embedded from Cal.com and loads a script from <code>app.cal.com</code>, which
+        sets a Cloudflare bot-protection cookie so that automated bookings can be told
+        apart from real ones:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Set by</th><th>Purpose</th><th>Lasts</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>__cf_bm</code></td>
+              <td>app.cal.com (Cloudflare)</td>
+              <td>Distinguishes people from bots to protect the booking service. Strictly necessary for that security check.</td>
+              <td>30 minutes</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        If you never load the calendar section, that cookie is never set. If you
+        block it, the calendar may not work — you can still book through the direct
+        link on the page.
+      </p>
+
+      <h2>3. The client area</h2>
+      <p>
+        Signing in to the client area stores your session in your browser's local
+        storage, under the key <code>noirsoft_client_session</code>. It holds the
+        company number, the email address and a session token, and it is what keeps
+        you signed in. It is strictly necessary: without it you would be signed out
+        on every page.
+      </p>
+      <p>
+        Signing out removes it. Clearing your browser storage removes it too.
+      </p>
+
+      <h2>4. Payments</h2>
+      <p>
+        Card payments are completed on our payment provider's own checkout page, which
+        has its own cookie policy. We do not run any payment script on our pages.
+      </p>
+
+      <h2>5. How to control cookies</h2>
+      <p>
+        Every browser lets you see, block and delete cookies and site data — in Chrome
+        under Settings → Privacy and security, in Safari under Settings → Privacy, in
+        Firefox under Settings → Privacy &amp; Security. Blocking the Cal.com cookie
+        only affects the booking calendar.
+      </p>
+
+      <h2>6. Questions</h2>
+      <p>
+        Email <a href="mailto:support@noirsoft.net">support@noirsoft.net</a>. How we
+        handle personal data generally is described in our
+        <a href="/privacy">Privacy Policy</a>.
       </p>
 
       <p class="back"><a href="/">← Back to companyfiling.online</a></p>
