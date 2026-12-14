@@ -13,7 +13,13 @@ const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d
 const EMAIL_NOTIFY_URL =
     import.meta.env.VITE_EMAIL_NOTIFY_URL || `${SUPABASE_URL}/functions/v1/send-password-notification`;
 const VERIFF_SESSION_URL =
-    import.meta.env.VITE_VERIFF_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-veriff-session`;
+    import.meta.env.VITE_VERIFF_SESSION_URL || '/api/create-veriff-session';
+// Fallback to the original Supabase Edge Function if the Vercel endpoint is
+// not configured yet (or when running without Vercel functions locally).
+const VERIFF_SESSION_URLS = [
+    VERIFF_SESSION_URL,
+    `${SUPABASE_URL}/functions/v1/create-veriff-session`,
+].filter((url, index, list) => url && list.indexOf(url) === index);
 const STRIPE_CHECKOUT_URL =
     import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
 const FILE_CS01_URL =
@@ -699,32 +705,64 @@ export default function ClientApp() {
         setVeriffStatus((prev) => ({ ...prev, [director.name]: 'loading' }));
 
         try {
-            const res = await fetch(VERIFF_SESSION_URL, {
-                method: 'POST',
-                headers: supabaseHeaders,
-                body: JSON.stringify({
-                    company_number: displayCompanyNumber,
-                    company_name: displayCompanyName,
-                    director_name: director.name,
-                    first_name: firstName,
-                    last_name: lastName,
-                    email: targetEmail,
-                    callback_url: window.location.href,
-                }),
+            const requestBody = JSON.stringify({
+                company_number: displayCompanyNumber,
+                company_name: displayCompanyName,
+                director_name: director.name,
+                first_name: firstName,
+                last_name: lastName,
+                email: targetEmail,
+                callback_url: window.location.href,
             });
 
-            if (!res.ok) {
-                const errText = await res.text();
-                throw new Error(`Veriff session error (${res.status}): ${errText}`);
+            let data = null;
+            const failures = [];
+
+            for (const endpoint of VERIFF_SESSION_URLS) {
+                try {
+                    const res = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: supabaseHeaders,
+                        body: requestBody,
+                    });
+                    const raw = await res.text();
+                    let json = null;
+                    try {
+                        json = raw ? JSON.parse(raw) : null;
+                    } catch {
+                        json = null;
+                    }
+                    const url = json?.url || json?.verification?.url;
+                    if (res.ok && url) {
+                        data = json;
+                        break;
+                    }
+                    const message =
+                        json?.error ||
+                        json?.message ||
+                        raw ||
+                        `Veriff session error (${res.status})`;
+                    failures.push(`${res.status}: ${message}`);
+                } catch (err) {
+                    failures.push(err?.message || String(err));
+                }
             }
 
-            const data = await res.json();
+            if (!data) {
+                const detail =
+                    failures.find((f) => /not active|1804/i.test(f)) ||
+                    failures[failures.length - 1] ||
+                    'No Veriff endpoint responded.';
+                if (/not active|1804/i.test(detail)) {
+                    throw new Error(
+                        'Identity verification is temporarily unavailable because the Veriff integration is not active (code 1804). Please contact support@companyfiling.online.'
+                    );
+                }
+                throw new Error(`Veriff session error: ${detail}`);
+            }
+
             const verificationUrl = data?.url || data?.verification?.url;
             const sessionId = data?.sessionId || data?.verification?.id || null;
-
-            if (!verificationUrl) {
-                throw new Error('Veriff verification URL was not returned by the server.');
-            }
 
             if (veriffFrameRef.current) {
                 veriffFrameRef.current.close();
@@ -1893,6 +1931,7 @@ export default function ClientApp() {
                                                                 type="text"
                                                                 autoComplete="off"
                                                                 spellCheck="false"
+                                                                required
                                                                 value={personalCodes[dir.name] || ''}
                                                                 onChange={(event) =>
                                                                     setPersonalCodes((prev) => ({
@@ -1941,7 +1980,7 @@ export default function ClientApp() {
                         </div>
 
                         {/* Step 3 & 4: Pre-Filled CS01 Review & Direct Companies House Submission */}
-                        <form onSubmit={handleFileConfirmationStatement} className="cf-card">
+                        <form onSubmit={handleFileConfirmationStatement} className="cf-card" noValidate>
                             <div className="cf-step-header">
                                 <div className="cf-step-title-group">
                                     <span className={`cf-step-badge ${isFiled ? 'done' : ''}`}>3</span>
@@ -1985,6 +2024,7 @@ export default function ClientApp() {
                                     type="text"
                                     autoComplete="off"
                                     spellCheck="false"
+                                    required
                                     value={companyAuthCode}
                                     onChange={(event) =>
                                         setCompanyAuthCode(normaliseAuthCode(event.target.value))

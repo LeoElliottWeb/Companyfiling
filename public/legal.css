@@ -78,7 +78,6 @@ main,
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
   font-weight: 700;
   color: var(--ink);
   text-decoration: none;
@@ -87,6 +86,7 @@ main,
   width: 32px;
   height: 32px;
   border-radius: 6px;
+  margin-right: 10px;
 }
 .brand .dot {
   color: var(--brand);

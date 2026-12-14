@@ -99,3 +99,20 @@ npm run preview    # serves dist/ (no Vercel rewrites/redirects)
 API calls are proxied to Companies House and Supabase by `vite.config.js` in
 development. Redirects and SPA rewrites are only fully exercised in production
 (`vercel.json`); the dev server approximates them.
+
+## Veriff identity verification
+
+`/api/create-veriff-session` creates Veriff InContext SDK sessions server-side.
+Configure it on Vercel with:
+
+| Variable | Purpose |
+| --- | --- |
+| `VERIFF_API_KEY` | Veriff integration API key (`X-AUTH-CLIENT`) |
+| `VERIFF_SHARED_SECRET` | Optional shared secret for `X-HMAC-SIGNATURE` |
+| `VERIFF_API_BASE` | Optional API base URL override (default `https://stationapi.veriff.com`) |
+
+If the Vercel endpoint is unavailable or not configured, the client falls back
+to the Supabase Edge Function `create-veriff-session`. A Veriff `401` / code
+`1804` (“Integration with the API key … is not active”) means the key itself is
+disabled in Veriff — create or activate an integration key in the Veriff
+Customer Portal and put it in the server environment.
