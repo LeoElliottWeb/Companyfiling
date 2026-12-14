@@ -88,7 +88,7 @@ export default defineConfig({
     server: {
         proxy: {
             '/api/supabase': {
-                target: 'https://xpltoolhjzsunvsqqkro.supabase.co',
+                target: 'https://xptlootjhzsunvsqqkro.supabase.co',
                 changeOrigin: true,
                 secure: false,
                 rewrite: (path) => path.replace(/^\/api\/supabase/, ''),

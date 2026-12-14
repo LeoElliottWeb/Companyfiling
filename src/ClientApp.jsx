@@ -18,6 +18,10 @@ const STRIPE_CHECKOUT_URL =
     import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
 const FILE_CS01_URL =
     import.meta.env.VITE_FILE_CS01_URL || `${SUPABASE_URL}/functions/v1/file-confirmation-statement`;
+// Server-side bridge for `director_verifications` (the anon key has no access
+// to that table). Implemented in api/director-verifications.js.
+const DIRECTOR_VERIFICATIONS_API =
+    import.meta.env.VITE_DIRECTOR_VERIFICATIONS_API || '/api/director-verifications';
 
 // Free 15-minute consultation (same Cal.com event as the marketing page)
 const CAL_BOOKING_URL = 'https://cal.com/michael-berger-3t4gnk/15min';
@@ -48,6 +52,23 @@ function getUrlParams() {
     const email = (params.get('email') || '').trim().toLowerCase();
     const paymentStatus = (params.get('payment') || '').trim().toLowerCase();
     return { companyNumber, email, paymentStatus };
+}
+
+// Companies House codes: the company authentication code is 6 characters,
+// a director's personal code is 11 characters. People copy them from letters,
+// so strip whitespace (and hyphens for personal codes) and uppercase.
+function normaliseAuthCode(value) {
+    return String(value || '')
+        .replace(/\s/g, '')
+        .toUpperCase();
+}
+function isValidAuthCode(value) {
+    return /^[A-Z0-9]{6}$/.test(normaliseAuthCode(value));
+}
+function normalisePersonalCode(value) {
+    return String(value || '')
+        .replace(/[\s-]/g, '')
+        .toUpperCase();
 }
 
 // Normalize Veriff DB status into UI status
@@ -161,6 +182,9 @@ export default function ClientApp() {
     // Personal codes of directors who verified on GOV.UK One Login themselves.
     // Kept in memory only for this session — never written to storage.
     const [personalCodes, setPersonalCodes] = useState({});
+    // The client company's own Companies House authentication code. Used once
+    // for the filing and never stored or logged.
+    const [companyAuthCode, setCompanyAuthCode] = useState('');
 
     // Confirmation statement preparation & Companies House auto-filing state
     const [cs01Confirmed, setCs01Confirmed] = useState(false);
@@ -434,10 +458,8 @@ export default function ClientApp() {
                     { method: 'GET', headers: supabaseHeaders }
                 ).catch(() => null),
                 fetch(
-                    `${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodeURIComponent(
-                        cleanNum
-                    )}&select=*&order=updated_at.desc`,
-                    { method: 'GET', headers: supabaseHeaders }
+                    `${DIRECTOR_VERIFICATIONS_API}?company_number=${encodeURIComponent(cleanNum)}`,
+                    { method: 'GET', headers: { Accept: 'application/json' } }
                 ).catch(() => null),
             ]);
 
@@ -484,15 +506,19 @@ export default function ClientApp() {
             }
 
             if (veriffRes && veriffRes.ok) {
-                const veriffJson = await veriffRes.json();
-                if (Array.isArray(veriffJson)) {
-                    const statusMap = {};
-                    veriffJson.forEach((row) => {
-                        if (row.director_name && !statusMap[row.director_name]) {
-                            statusMap[row.director_name] = mapDbVeriffStatus(row.status);
-                        }
-                    });
-                    setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
+                try {
+                    const veriffJson = await veriffRes.json();
+                    if (Array.isArray(veriffJson)) {
+                        const statusMap = {};
+                        veriffJson.forEach((row) => {
+                            if (row.director_name && !statusMap[row.director_name]) {
+                                statusMap[row.director_name] = mapDbVeriffStatus(row.status);
+                            }
+                        });
+                        setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
+                    }
+                } catch (parseErr) {
+                    console.warn('[Load Director Verifications Warning]', parseErr);
                 }
             }
         } catch (err) {
@@ -635,28 +661,21 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Save Veriff verification status into `director_verifications` table ───
+    // ─── Save Veriff verification status via the server-side bridge ───
     const saveDirectorVerificationStatus = async ({ sessionId, companyNumber, directorName, status }) => {
         if (!sessionId || !companyNumber || !directorName) return;
 
         try {
-            const res = await fetch(
-                `${SUPABASE_URL}/rest/v1/director_verifications?on_conflict=session_id`,
-                {
-                    method: 'POST',
-                    headers: {
-                        ...supabaseHeaders,
-                        Prefer: 'resolution=merge-duplicates,return=representation',
-                    },
-                    body: JSON.stringify({
-                        session_id: sessionId,
-                        company_number: companyNumber.trim().toUpperCase(),
-                        director_name: directorName,
-                        status,
-                        updated_at: new Date().toISOString(),
-                    }),
-                }
-            );
+            const res = await fetch(DIRECTOR_VERIFICATIONS_API, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    session_id: sessionId,
+                    company_number: companyNumber.trim().toUpperCase(),
+                    director_name: directorName,
+                    status,
+                }),
+            });
 
             if (!res.ok) {
                 const errText = await res.text();
@@ -787,6 +806,17 @@ export default function ClientApp() {
             return;
         }
 
+        // The company's own Companies House authentication code is what
+        // authorises this filing. Never fall back to a server-side default.
+        const authCode = normaliseAuthCode(companyAuthCode);
+        if (!isValidAuthCode(authCode)) {
+            setCs01FilingMessage({
+                type: 'error',
+                text: 'Enter your company\'s 6-character Companies House authentication code before submitting.',
+            });
+            return;
+        }
+
         setCs01FilingLoading(true);
 
         try {
@@ -805,14 +835,23 @@ export default function ClientApp() {
                     email: companyRecord?.email || clientSession?.email || '',
                     registered_office_address: chProfile?.registered_office_address || null,
                     sic_codes: chProfile?.sic_codes || [],
-                    directors: directors.map((d) => ({
-                        name: d.name,
-                        role: d.role,
-                        verification_status: veriffStatus[d.name] || 'idle',
-                    })),
+                    directors: directors.map((d) => {
+                        const personalCode = normalisePersonalCode(personalCodes[d.name]);
+                        const entry = {
+                            name: d.name,
+                            role: d.role,
+                            verification_status: veriffStatus[d.name] || 'idle',
+                        };
+                        if (personalCode) entry.personal_code = personalCode;
+                        return entry;
+                    }),
+                    authentication_code: authCode,
                     amount_paid: displayFee,
                 }),
             });
+
+            // The code is used once and then forgotten.
+            setCompanyAuthCode('');
 
             const data = await res.json().catch(() => ({}));
 
@@ -1858,10 +1897,10 @@ export default function ClientApp() {
                                                                 onChange={(event) =>
                                                                     setPersonalCodes((prev) => ({
                                                                         ...prev,
-                                                                        [dir.name]: event.target.value,
+                                                                        [dir.name]: normalisePersonalCode(event.target.value),
                                                                     }))
                                                                 }
-                                                                placeholder="Personal code"
+                                                                placeholder="11-character personal code"
                                                             />
                                                         </div>
                                                     )}
@@ -1934,6 +1973,33 @@ export default function ClientApp() {
                                     <span className="cf-meta-label">SIC Codes</span>
                                     <p>{(chProfile?.sic_codes || []).join(', ') || 'On file with Companies House'}</p>
                                 </div>
+                            </div>
+
+                            <div className="cf-auth-code-field">
+                                <label htmlFor="company-auth-code">
+                                    Your company&apos;s Companies House authentication code
+                                </label>
+                                <input
+                                    id="company-auth-code"
+                                    className="cf-input"
+                                    type="text"
+                                    autoComplete="off"
+                                    spellCheck="false"
+                                    value={companyAuthCode}
+                                    onChange={(event) =>
+                                        setCompanyAuthCode(normaliseAuthCode(event.target.value))
+                                    }
+                                    placeholder="6 characters"
+                                    aria-invalid={
+                                        companyAuthCode.length > 0 && !isValidAuthCode(companyAuthCode)
+                                            ? true
+                                            : undefined
+                                    }
+                                />
+                                <p className="cf-auth-code-hint">
+                                    The 6-character code Companies House posted to your registered office. It
+                                    authorises this filing. We use it once for this submission and do not store it.
+                                </p>
                             </div>
 
                             <label className="cf-checkbox-box">
@@ -2962,6 +3028,30 @@ function PortalStyles() {
                 margin-top: 10px;
                 font-size: 12px;
                 color: #b45309;
+            }
+
+            .cf-auth-code-field {
+                margin-top: 18px;
+            }
+
+            .cf-auth-code-field label {
+                display: block;
+                font-size: 12px;
+                font-weight: 600;
+                color: #334155;
+                margin-bottom: 6px;
+            }
+
+            .cf-auth-code-field .cf-input {
+                max-width: 220px;
+                text-transform: uppercase;
+                letter-spacing: 0.08em;
+            }
+
+            .cf-auth-code-hint {
+                margin-top: 6px;
+                font-size: 12px;
+                color: #64748b;
             }
 
             .cf-review-grid {

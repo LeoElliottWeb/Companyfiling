@@ -192,6 +192,7 @@ try {
       if (/\/rest\/v1\/confirmation_statements/.test(url)) return json([]);
       if (/\/rest\/v1\/charges/.test(url)) return json([{ fee: 75 }]);
       if (/\/rest\/v1\/director_verifications/.test(url)) return json([]);
+      if (/\/api\/director-verifications/.test(url)) return json([]);
       if (/\/rest\/v1\/orders/.test(url)) return json([]);
       if (/\/rest\/v1\/transactions/.test(url)) return json([]);
       if (/\/api\/ch\/company\/[^/]+\/officers/.test(url)) return json({ items: [
@@ -278,6 +279,7 @@ try {
       if (/\/rest\/v1\/confirmation_statements/.test(url)) return json([]);
       if (/\/rest\/v1\/charges/.test(url)) return json([{ fee: 75 }]);
       if (/\/rest\/v1\/director_verifications/.test(url)) return json([]);
+      if (/\/api\/director-verifications/.test(url)) return json([]);
       if (/\/rest\/v1\/orders/.test(url)) return json([]);
       if (/auth\/v1\//.test(url)) return json({ id: 'test', email: 'anna@example.com' });
       if (/\/api\/ch\/company\/[^/]+\/officers/.test(url)) return json({ items: [{ name: 'SMITH, Anna', officer_role: 'director' }], active_count: 1, total_results: 1 });
