@@ -380,6 +380,30 @@
                 </p>
               </div>
 
+              <!-- Shown instead of the Cal.com booking screen once a slot is booked, so the
+                   visitor sees your confirmation rather than Cal's branding. -->
+              <div id="cal-booked" class="mt-5 hidden rounded-xl border border-emerald-200 bg-emerald-50 p-6 sm:p-8" role="status" aria-live="polite">
+                <div class="flex items-start gap-3.5">
+                  <span class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white">
+                    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="3" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" /></svg>
+                  </span>
+                  <div class="min-w-0">
+                    <h3 class="text-lg font-bold text-emerald-900 sm:text-xl">You&rsquo;re booked in.</h3>
+                    <p id="cal-booked-when" class="mt-1 text-sm font-medium text-emerald-900/90"></p>
+                    <p class="mt-2 text-sm leading-relaxed text-emerald-900/80">
+                      A calendar invite is on its way to your inbox, with the video link and everything you need.
+                    </p>
+                    <p id="cal-booked-change" class="mt-4 hidden text-sm text-emerald-900/80">
+                      Need to make a change? <a id="cal-reschedule" href="#" class="font-semibold underline decoration-emerald-400 underline-offset-2 hover:decoration-emerald-700">Reschedule</a>
+                      or <a id="cal-cancel" href="#" class="font-semibold underline decoration-emerald-400 underline-offset-2 hover:decoration-emerald-700">cancel</a>.
+                    </p>
+                    <p class="mt-4 text-xs text-emerald-900/70">
+                      Nothing to pay — the call is free and there&rsquo;s no obligation to file with us.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               <p id="cal-status" class="mt-3 hidden rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800" role="status"></p>
 
               <div class="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
@@ -1567,6 +1591,47 @@
         }
       }
 
+      // Swap Cal.com's own success screen (and its branding) for our confirmation.
+      function showBookedPanel(data) {
+        const panel = document.getElementById('cal-booked');
+        const when = document.getElementById('cal-booked-when');
+        const changeRow = document.getElementById('cal-booked-change');
+        const reschedule = document.getElementById('cal-reschedule');
+        const cancel = document.getElementById('cal-cancel');
+
+        if (when) {
+          let label = '';
+          if (data.startTime) {
+            const start = new Date(data.startTime);
+            if (!isNaN(start.getTime())) {
+              label = 'Your 15-minute call: ' + start.toLocaleString('en-GB', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+            }
+          }
+          when.textContent = label;
+          when.classList.toggle('hidden', !label);
+        }
+
+        if (data.uid && reschedule && cancel) {
+          reschedule.href = 'https://app.cal.com/reschedule/' + encodeURIComponent(data.uid);
+          cancel.href = 'https://app.cal.com/booking/' + encodeURIComponent(data.uid) + '?cancel=true';
+          if (changeRow) changeRow.classList.remove('hidden');
+        }
+
+        if (panel) panel.classList.remove('hidden');
+        if (calInline) calInline.classList.add('hidden');
+        if (calStatus) calStatus.classList.add('hidden');
+      }
+
+      // Exposed so the smoke test can verify the confirmation without a real
+      // booking. It only touches the booking panel, nothing else.
+      window.__cfShowBookedPanel = showBookedPanel;
+
       function initCalEmbed() {
         if (!calInline || calInitialised) return;
         calInitialised = true;
@@ -1585,6 +1650,18 @@
             action: 'linkReady',
             callback: function () {
               if (calLoading) calLoading.remove();
+            },
+          });
+
+          // Cal.com renders its own success screen (with its branding and a
+          // reschedule/cancel block) inside the iframe, which we cannot style
+          // from here. When a booking lands we hide the iframe and show our own
+          // confirmation instead, keeping reschedule/cancel as plain links.
+          Cal.ns[CAL_NAMESPACE]('on', {
+            action: 'bookingSuccessfulV2',
+            callback: function (event) {
+              const data = (event && event.detail && event.detail.data) || {};
+              showBookedPanel(data);
             },
           });
         } catch (err) {

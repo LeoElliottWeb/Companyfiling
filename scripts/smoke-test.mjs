@@ -100,6 +100,47 @@ try {
   check('mobile menu: closes', menu.afterClose === true);
   await page.setViewport({ width: 1440, height: 1000 });
 
+  // Cal.com booking confirmation replaces Cal's own success screen.
+  // Must run before the form submit below, which navigates away from the page.
+  const calPanel = await page.evaluate(() => {
+    const panel = document.getElementById('cal-booked');
+    const inline = document.getElementById('cal-inline');
+    return {
+      exists: !!panel,
+      hiddenBefore: panel?.classList.contains('hidden'),
+      inlineVisibleBefore: !inline?.classList.contains('hidden'),
+      hasHook: typeof window.__cfShowBookedPanel === 'function',
+    };
+  });
+  check('cal.com: confirmation panel exists and starts hidden', calPanel.exists && calPanel.hiddenBefore === true, JSON.stringify(calPanel));
+
+  if (calPanel.hasHook) {
+    const booked = await page.evaluate(() => {
+      window.__cfShowBookedPanel({ uid: 'ABC123xyz', startTime: '2026-12-20T10:00:00Z' });
+      const panel = document.getElementById('cal-booked');
+      const inline = document.getElementById('cal-inline');
+      return {
+        shown: !panel.classList.contains('hidden'),
+        inlineHidden: inline.classList.contains('hidden'),
+        text: panel.innerText.replace(/\s+/g, ' ').trim().slice(0, 120),
+        hasWhen: /Your 15-minute call/.test(panel.innerText),
+        reschedule: document.getElementById('cal-reschedule')?.getAttribute('href'),
+        cancel: document.getElementById('cal-cancel')?.getAttribute('href'),
+        changeVisible: !document.getElementById('cal-booked-change')?.classList.contains('hidden'),
+        branding: /Create your own booking link|Try it for free|Powered by Cal/i.test(panel.innerText),
+      };
+    });
+    check('cal.com: panel appears after booking', booked.shown === true);
+    check('cal.com: calendar is hidden after booking', booked.inlineHidden === true);
+    check('cal.com: booking time is shown', booked.hasWhen === true, booked.text.slice(0, 70));
+    check('cal.com: reschedule link built from uid', booked.reschedule === 'https://app.cal.com/reschedule/ABC123xyz', String(booked.reschedule));
+    check('cal.com: cancel link built from uid', booked.cancel === 'https://app.cal.com/booking/ABC123xyz?cancel=true', String(booked.cancel));
+    check('cal.com: change links visible', booked.changeVisible === true);
+    check('cal.com: no Cal branding in our panel', booked.branding === false);
+  } else {
+    check('cal.com: confirmation hook present', false, 'window.__cfShowBookedPanel missing');
+  }
+
   // Start form validation + redirect target
   const form = await page.evaluate(() => {
     const f = document.getElementById('start-filing-form');
@@ -132,6 +173,7 @@ try {
   check('form: submits to /client with params', /\/client\?company=06020171/.test(afterSubmit), `${afterSubmit}${navRes ? '' : ' (no nav event)'}`);
 
   check('landing: no JS errors', errors.length === 0, errors.slice(0, 3).join(' || '));
+
 
   // ----------------------------------------------------------------- portal
   const portal = await browser.newPage();
