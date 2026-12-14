@@ -1558,7 +1558,7 @@ export default function ClientApp() {
                                             : 'Ready to Approve & File Your Confirmation Statement?'}
                                     </h2>
                                     <p className="cf-card-desc">
-                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details and submit online in under 2 minutes.
+                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details, check the directors, and submit when you are ready.
                                     </p>
                                 </div>
                                 <div className="cf-card-actions">
