@@ -36,7 +36,7 @@ for company number 15337702):
 | Company number | 15337702 |
 | Incorporated | 9 December 2023 |
 | Registered office | 45 St Marys Road, London, W5 5RG |
-| Support email | support@noirsoft.net (the public contact address — `sales@noirsoft.net` is only the internal/admin login) |
+| Support email | support@companyfiling.online (the public contact address — `sales@noirsoft.net` is only the internal/admin login) |
 | VAT | Not VAT registered — so no VAT is added to the £75 fee |
 | ICO | Not registered with the Information Commissioner (owner is reviewing) |
 | Phone | None — no telephone number is published |

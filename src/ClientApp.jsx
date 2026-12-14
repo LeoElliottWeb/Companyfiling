@@ -625,7 +625,7 @@ export default function ClientApp() {
                     email,
                     company_number: companyNumber,
                     subject: 'Your Client Portal Password Was Changed',
-                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact support@noirsoft.net immediately.`,
+                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact support@companyfiling.online immediately.`,
                 }),
             });
             return res.ok;
