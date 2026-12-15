@@ -13,24 +13,11 @@ const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d
 const EMAIL_NOTIFY_URL =
     import.meta.env.VITE_EMAIL_NOTIFY_URL || `${SUPABASE_URL}/functions/v1/send-password-notification`;
 const VERIFF_SESSION_URL =
-    import.meta.env.VITE_VERIFF_SESSION_URL || '/api/create-veriff-session';
-// Fallback to the original Supabase Edge Function if the Vercel endpoint is
-// not configured yet (or when running without Vercel functions locally).
-const VERIFF_SESSION_URLS = [
-    VERIFF_SESSION_URL,
-    `${SUPABASE_URL}/functions/v1/create-veriff-session`,
-].filter((url, index, list) => url && list.indexOf(url) === index);
+    import.meta.env.VITE_VERIFF_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-veriff-session`;
 const STRIPE_CHECKOUT_URL =
     import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
 const FILE_CS01_URL =
     import.meta.env.VITE_FILE_CS01_URL || `${SUPABASE_URL}/functions/v1/file-confirmation-statement`;
-// Server-side bridge for `director_verifications` (the anon key has no access
-// to that table). Implemented in api/director-verifications.js.
-const DIRECTOR_VERIFICATIONS_API =
-    import.meta.env.VITE_DIRECTOR_VERIFICATIONS_API || '/api/director-verifications';
-
-// Free 15-minute consultation (same Cal.com event as the marketing page)
-const CAL_BOOKING_URL = 'https://cal.com/michael-berger-3t4gnk/15min';
 
 const CLIENT_STORAGE_KEY = 'noirsoft_client_session';
 
@@ -60,23 +47,6 @@ function getUrlParams() {
     return { companyNumber, email, paymentStatus };
 }
 
-// Companies House codes: the company authentication code is 6 characters,
-// a director's personal code is 11 characters. People copy them from letters,
-// so strip whitespace (and hyphens for personal codes) and uppercase.
-function normaliseAuthCode(value) {
-    return String(value || '')
-        .replace(/\s/g, '')
-        .toUpperCase();
-}
-function isValidAuthCode(value) {
-    return /^[A-Z0-9]{6}$/.test(normaliseAuthCode(value));
-}
-function normalisePersonalCode(value) {
-    return String(value || '')
-        .replace(/[\s-]/g, '')
-        .toUpperCase();
-}
-
 // Normalize Veriff DB status into UI status
 function mapDbVeriffStatus(dbStatus) {
     const s = String(dbStatus || '').toLowerCase();
@@ -89,7 +59,7 @@ function mapDbVeriffStatus(dbStatus) {
 // Reusable Brand Logo matching companyfiling.online
 function BrandLogo() {
     return (
-        <a href="/" className="cf-brand">
+        <a href="/info" className="cf-brand">
             <div className="cf-logo-box">
                 <svg viewBox="0 0 120 92" width="100%" height="100%" role="img" aria-label="companyfiling.online logo">
                     <defs>
@@ -185,12 +155,6 @@ export default function ClientApp() {
     const [veriffStatus, setVeriffStatus] = useState({});
     const [veriffMessage, setVeriffMessage] = useState(null);
     const veriffFrameRef = useRef(null);
-    // Personal codes of directors who verified on GOV.UK One Login themselves.
-    // Kept in memory only for this session — never written to storage.
-    const [personalCodes, setPersonalCodes] = useState({});
-    // The client company's own Companies House authentication code. Used once
-    // for the filing and never stored or logged.
-    const [companyAuthCode, setCompanyAuthCode] = useState('');
 
     // Confirmation statement preparation & Companies House auto-filing state
     const [cs01Confirmed, setCs01Confirmed] = useState(false);
@@ -277,21 +241,6 @@ export default function ClientApp() {
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
     const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
     const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
-
-    // A director is cleared to be filed when Veriff has verified them, or when
-    // they gave the personal code from their own GOV.UK One Login verification.
-    // Change ACCEPT_SUBMITTED_VERIFF to true to treat "submitted" (Veriff review
-    // pending) as good enough as well.
-    const ACCEPT_SUBMITTED_VERIFF = false;
-    const isDirectorCleared = (dir) => {
-        if (!dir?.name) return false;
-        const status = veriffStatus[dir.name];
-        if (status === 'verified') return true;
-        if (ACCEPT_SUBMITTED_VERIFF && status === 'submitted') return true;
-        return Boolean((personalCodes[dir.name] || '').trim());
-    };
-    const unverifiedDirectors = directors.filter((dir) => !isDirectorCleared(dir));
-    const allDirectorsCleared = directors.length === 0 || unverifiedDirectors.length === 0;
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
 
@@ -464,8 +413,10 @@ export default function ClientApp() {
                     { method: 'GET', headers: supabaseHeaders }
                 ).catch(() => null),
                 fetch(
-                    `${DIRECTOR_VERIFICATIONS_API}?company_number=${encodeURIComponent(cleanNum)}`,
-                    { method: 'GET', headers: { Accept: 'application/json' } }
+                    `${SUPABASE_URL}/rest/v1/director_verifications?company_number=eq.${encodeURIComponent(
+                        cleanNum
+                    )}&select=*&order=updated_at.desc`,
+                    { method: 'GET', headers: supabaseHeaders }
                 ).catch(() => null),
             ]);
 
@@ -512,19 +463,15 @@ export default function ClientApp() {
             }
 
             if (veriffRes && veriffRes.ok) {
-                try {
-                    const veriffJson = await veriffRes.json();
-                    if (Array.isArray(veriffJson)) {
-                        const statusMap = {};
-                        veriffJson.forEach((row) => {
-                            if (row.director_name && !statusMap[row.director_name]) {
-                                statusMap[row.director_name] = mapDbVeriffStatus(row.status);
-                            }
-                        });
-                        setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
-                    }
-                } catch (parseErr) {
-                    console.warn('[Load Director Verifications Warning]', parseErr);
+                const veriffJson = await veriffRes.json();
+                if (Array.isArray(veriffJson)) {
+                    const statusMap = {};
+                    veriffJson.forEach((row) => {
+                        if (row.director_name && !statusMap[row.director_name]) {
+                            statusMap[row.director_name] = mapDbVeriffStatus(row.status);
+                        }
+                    });
+                    setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
                 }
             }
         } catch (err) {
@@ -657,7 +604,7 @@ export default function ClientApp() {
                     email,
                     company_number: companyNumber,
                     subject: 'Your Client Portal Password Was Changed',
-                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact support@companyfiling.online immediately.`,
+                    message: `Your password for company ${companyNumber} on companyfiling.online was updated. If you did not make this change, please contact Sales@NoirSoft.net immediately.`,
                 }),
             });
             return res.ok;
@@ -667,21 +614,28 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Save Veriff verification status via the server-side bridge ───
+    // ─── Save Veriff verification status into `director_verifications` table ───
     const saveDirectorVerificationStatus = async ({ sessionId, companyNumber, directorName, status }) => {
         if (!sessionId || !companyNumber || !directorName) return;
 
         try {
-            const res = await fetch(DIRECTOR_VERIFICATIONS_API, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    session_id: sessionId,
-                    company_number: companyNumber.trim().toUpperCase(),
-                    director_name: directorName,
-                    status,
-                }),
-            });
+            const res = await fetch(
+                `${SUPABASE_URL}/rest/v1/director_verifications?on_conflict=session_id`,
+                {
+                    method: 'POST',
+                    headers: {
+                        ...supabaseHeaders,
+                        Prefer: 'resolution=merge-duplicates,return=representation',
+                    },
+                    body: JSON.stringify({
+                        session_id: sessionId,
+                        company_number: companyNumber.trim().toUpperCase(),
+                        director_name: directorName,
+                        status,
+                        updated_at: new Date().toISOString(),
+                    }),
+                }
+            );
 
             if (!res.ok) {
                 const errText = await res.text();
@@ -705,64 +659,32 @@ export default function ClientApp() {
         setVeriffStatus((prev) => ({ ...prev, [director.name]: 'loading' }));
 
         try {
-            const requestBody = JSON.stringify({
-                company_number: displayCompanyNumber,
-                company_name: displayCompanyName,
-                director_name: director.name,
-                first_name: firstName,
-                last_name: lastName,
-                email: targetEmail,
-                callback_url: window.location.href,
+            const res = await fetch(VERIFF_SESSION_URL, {
+                method: 'POST',
+                headers: supabaseHeaders,
+                body: JSON.stringify({
+                    company_number: displayCompanyNumber,
+                    company_name: displayCompanyName,
+                    director_name: director.name,
+                    first_name: firstName,
+                    last_name: lastName,
+                    email: targetEmail,
+                    callback_url: window.location.href,
+                }),
             });
 
-            let data = null;
-            const failures = [];
-
-            for (const endpoint of VERIFF_SESSION_URLS) {
-                try {
-                    const res = await fetch(endpoint, {
-                        method: 'POST',
-                        headers: supabaseHeaders,
-                        body: requestBody,
-                    });
-                    const raw = await res.text();
-                    let json = null;
-                    try {
-                        json = raw ? JSON.parse(raw) : null;
-                    } catch {
-                        json = null;
-                    }
-                    const url = json?.url || json?.verification?.url;
-                    if (res.ok && url) {
-                        data = json;
-                        break;
-                    }
-                    const message =
-                        json?.error ||
-                        json?.message ||
-                        raw ||
-                        `Veriff session error (${res.status})`;
-                    failures.push(`${res.status}: ${message}`);
-                } catch (err) {
-                    failures.push(err?.message || String(err));
-                }
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Veriff session error (${res.status}): ${errText}`);
             }
 
-            if (!data) {
-                const detail =
-                    failures.find((f) => /not active|1804/i.test(f)) ||
-                    failures[failures.length - 1] ||
-                    'No Veriff endpoint responded.';
-                if (/not active|1804/i.test(detail)) {
-                    throw new Error(
-                        'Identity verification is temporarily unavailable because the Veriff integration is not active (code 1804). Please contact support@companyfiling.online.'
-                    );
-                }
-                throw new Error(`Veriff session error: ${detail}`);
-            }
-
+            const data = await res.json();
             const verificationUrl = data?.url || data?.verification?.url;
             const sessionId = data?.sessionId || data?.verification?.id || null;
+
+            if (!verificationUrl) {
+                throw new Error('Veriff verification URL was not returned by the server.');
+            }
 
             if (veriffFrameRef.current) {
                 veriffFrameRef.current.close();
@@ -833,28 +755,6 @@ export default function ClientApp() {
             return;
         }
 
-        // ACSP gate: never submit a statement while a director is unverified.
-        if (!allDirectorsCleared) {
-            setCs01FilingMessage({
-                type: 'error',
-                text: `Every director needs a verified identity or a personal code before we can file. Still missing: ${unverifiedDirectors
-                    .map((dir) => dir.name)
-                    .join(', ')}.`,
-            });
-            return;
-        }
-
-        // The company's own Companies House authentication code is what
-        // authorises this filing. Never fall back to a server-side default.
-        const authCode = normaliseAuthCode(companyAuthCode);
-        if (!isValidAuthCode(authCode)) {
-            setCs01FilingMessage({
-                type: 'error',
-                text: 'Enter your company\'s 6-character Companies House authentication code before submitting.',
-            });
-            return;
-        }
-
         setCs01FilingLoading(true);
 
         try {
@@ -873,23 +773,14 @@ export default function ClientApp() {
                     email: companyRecord?.email || clientSession?.email || '',
                     registered_office_address: chProfile?.registered_office_address || null,
                     sic_codes: chProfile?.sic_codes || [],
-                    directors: directors.map((d) => {
-                        const personalCode = normalisePersonalCode(personalCodes[d.name]);
-                        const entry = {
-                            name: d.name,
-                            role: d.role,
-                            verification_status: veriffStatus[d.name] || 'idle',
-                        };
-                        if (personalCode) entry.personal_code = personalCode;
-                        return entry;
-                    }),
-                    authentication_code: authCode,
+                    directors: directors.map((d) => ({
+                        name: d.name,
+                        role: d.role,
+                        verification_status: veriffStatus[d.name] || 'idle',
+                    })),
                     amount_paid: displayFee,
                 }),
             });
-
-            // The code is used once and then forgotten.
-            setCompanyAuthCode('');
 
             const data = await res.json().catch(() => ({}));
 
@@ -1238,7 +1129,7 @@ export default function ClientApp() {
                 <header className="cf-navbar">
                     <div className="cf-nav-inner">
                         <BrandLogo />
-                        <a href="/" className="cf-btn cf-btn-secondary">
+                        <a href="/info" className="cf-btn cf-btn-secondary">
                             ← Back to Overview
                         </a>
                     </div>
@@ -1264,9 +1155,9 @@ export default function ClientApp() {
                             <div className="cf-auth-body">
                                 <h1 className="cf-auth-title">Company Details Required</h1>
                                 <p className="cf-auth-subtitle">
-                                    Please enter your UK company number and email address on the home page to launch your client portal.
+                                    Please enter your UK company number and email address on the info page to launch your client portal.
                                 </p>
-                                <a href="/#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
+                                <a href="/info#get-started" className="cf-btn cf-btn-emerald cf-btn-full" style={{ marginTop: 20 }}>
                                     Go to Company Lookup →
                                 </a>
                             </div>
@@ -1557,14 +1448,6 @@ export default function ClientApp() {
                         ) : (
                             <span className="cf-status-chip cf-status-green">✓ CS01 Filed &amp; Up to Date</span>
                         )}
-                        <a
-                            href={CAL_BOOKING_URL}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="cf-btn cf-btn-secondary"
-                        >
-                            Book a free 15-min call
-                        </a>
                     </div>
                 </section>
 
@@ -1635,7 +1518,7 @@ export default function ClientApp() {
                                             : 'Ready to Approve & File Your Confirmation Statement?'}
                                     </h2>
                                     <p className="cf-card-desc">
-                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details, check the directors, and submit when you are ready.
+                                        Flat <strong>£{displayFee}</strong> fee (includes the mandatory £50 Companies House statutory fee). Review your pre-filled register details and submit online in under 2 minutes.
                                     </p>
                                 </div>
                                 <div className="cf-card-actions">
@@ -1652,55 +1535,6 @@ export default function ClientApp() {
                                 </div>
                             </div>
                         </div>
-
-                        {/* Free consultation (Cal.com) */}
-                        <section className="cf-card cf-consult-card" aria-labelledby="consult-title">
-                            <div className="cf-card-split">
-                                <div>
-                                    <span className="cf-eyebrow text-emerald">Free 15-minute consultation</span>
-                                    <h2 id="consult-title" className="cf-card-title">
-                                        Questions before you file? Talk to a real person.
-                                    </h2>
-                                    <p className="cf-card-desc">
-                                        Not sure what counts as a change, or whether you need our help at all? Book a free,
-                                        no-obligation call with the two people who run companyfiling.online.
-                                    </p>
-
-                                    <div className="cf-consult-team">
-                                        <div className="cf-consult-person">
-                                            <span className="cf-consult-avatar">
-                                                <img src="/team/norman-elliott.jpg" alt="Norman Elliott" width="40" height="40" loading="lazy" />
-                                            </span>
-                                            <span className="cf-consult-person-text">
-                                                <strong>Norman Elliott</strong>
-                                                <span>Co-founder &amp; developer</span>
-                                            </span>
-                                        </div>
-                                        <div className="cf-consult-person">
-                                            <span className="cf-consult-avatar">
-                                                <img src="/team/michael-berger.jpg" alt="Michael Berger" width="40" height="40" loading="lazy" />
-                                            </span>
-                                            <span className="cf-consult-person-text">
-                                                <strong>Michael Berger</strong>
-                                                <span>Co-founder &amp; developer</span>
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="cf-card-actions cf-consult-actions">
-                                    <a
-                                        href={CAL_BOOKING_URL}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="cf-btn cf-btn-emerald"
-                                    >
-                                        Book a free call →
-                                    </a>
-                                    <span className="cf-consult-note">15 minutes · free · no obligation</span>
-                                </div>
-                            </div>
-                        </section>
 
                         {/* Two-Column Company Details Grid */}
                         <div className="cf-two-col">
@@ -1890,15 +1724,12 @@ export default function ClientApp() {
                                     <div>
                                         <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
                                         <p className="cf-card-desc">
-                                            Your identity is checked by our provider Veriff, directly in the browser.
-                                            Already verified through GOV.UK One Login? Enter your personal code instead.
+                                            Complete quick UK Companies House ECCTA identity verification directly in-browser.
                                         </p>
                                     </div>
                                 </div>
                                 <div>
-                                    {allDirectorsCleared && directors.length > 0 ? (
-                                        <span className="cf-status-chip cf-status-green">✓ Cleared to file</span>
-                                    ) : anyVeriffVerified ? (
+                                    {anyVeriffVerified ? (
                                         <span className="cf-status-chip cf-status-green">✓ Identity Verified</span>
                                     ) : anyVeriffSubmitted ? (
                                         <span className="cf-status-chip cf-status-blue">Submitted (Awaiting Review)</span>
@@ -1910,9 +1741,8 @@ export default function ClientApp() {
 
                             {directors.length > 0 && (
                                 <div className="cf-veriff-list">
-                                    {directors.map((dir, index) => {
+                                    {directors.map((dir) => {
                                         const st = veriffStatus[dir.name] || 'idle';
-                                        const codeEntered = Boolean((personalCodes[dir.name] || '').trim());
                                         return (
                                             <div key={dir.name} className="cf-veriff-row">
                                                 <div>
@@ -1920,35 +1750,10 @@ export default function ClientApp() {
                                                     <div className="cf-veriff-sub">
                                                         {dir.role} • Appointed {formatDate(dir.appointed_on)}
                                                     </div>
-                                                    {st !== 'verified' && (
-                                                        <div className="cf-personal-code">
-                                                            <label htmlFor={`personal-code-${index}`}>
-                                                                Already verified on GOV.UK? Enter the personal code
-                                                            </label>
-                                                            <input
-                                                                id={`personal-code-${index}`}
-                                                                className="cf-input"
-                                                                type="text"
-                                                                autoComplete="off"
-                                                                spellCheck="false"
-                                                                required
-                                                                value={personalCodes[dir.name] || ''}
-                                                                onChange={(event) =>
-                                                                    setPersonalCodes((prev) => ({
-                                                                        ...prev,
-                                                                        [dir.name]: normalisePersonalCode(event.target.value),
-                                                                    }))
-                                                                }
-                                                                placeholder="11-character personal code"
-                                                            />
-                                                        </div>
-                                                    )}
                                                 </div>
                                                 <div className="cf-veriff-actions">
                                                     {st === 'verified' ? (
                                                         <span className="cf-status-chip cf-status-green">✓ Verified</span>
-                                                    ) : codeEntered ? (
-                                                        <span className="cf-status-chip cf-status-green">Code entered</span>
                                                     ) : st === 'submitted' ? (
                                                         <span className="cf-status-chip cf-status-blue">Submitted</span>
                                                     ) : (
@@ -1969,18 +1774,12 @@ export default function ClientApp() {
                                             </div>
                                         );
                                     })}
-                                    {!allDirectorsCleared && (
-                                        <p className="cf-veriff-hint">
-                                            Filing stays blocked until every director is verified or has a personal
-                                            code entered here.
-                                        </p>
-                                    )}
                                 </div>
                             )}
                         </div>
 
                         {/* Step 3 & 4: Pre-Filled CS01 Review & Direct Companies House Submission */}
-                        <form onSubmit={handleFileConfirmationStatement} className="cf-card" noValidate>
+                        <form onSubmit={handleFileConfirmationStatement} className="cf-card">
                             <div className="cf-step-header">
                                 <div className="cf-step-title-group">
                                     <span className={`cf-step-badge ${isFiled ? 'done' : ''}`}>3</span>
@@ -2012,34 +1811,6 @@ export default function ClientApp() {
                                     <span className="cf-meta-label">SIC Codes</span>
                                     <p>{(chProfile?.sic_codes || []).join(', ') || 'On file with Companies House'}</p>
                                 </div>
-                            </div>
-
-                            <div className="cf-auth-code-field">
-                                <label htmlFor="company-auth-code">
-                                    Your company&apos;s Companies House authentication code
-                                </label>
-                                <input
-                                    id="company-auth-code"
-                                    className="cf-input"
-                                    type="text"
-                                    autoComplete="off"
-                                    spellCheck="false"
-                                    required
-                                    value={companyAuthCode}
-                                    onChange={(event) =>
-                                        setCompanyAuthCode(normaliseAuthCode(event.target.value))
-                                    }
-                                    placeholder="6 characters"
-                                    aria-invalid={
-                                        companyAuthCode.length > 0 && !isValidAuthCode(companyAuthCode)
-                                            ? true
-                                            : undefined
-                                    }
-                                />
-                                <p className="cf-auth-code-hint">
-                                    The 6-character code Companies House posted to your registered office. It
-                                    authorises this filing. We use it once for this submission and do not store it.
-                                </p>
                             </div>
 
                             <label className="cf-checkbox-box">
@@ -2280,14 +2051,7 @@ export default function ClientApp() {
 function PortalStyles() {
     return (
         <style>{`
-            /* Inter is self-hosted in /public/fonts — no request to Google Fonts. */
-            @font-face {
-                font-family: 'Inter';
-                font-style: normal;
-                font-weight: 400 800;
-                font-display: swap;
-                src: url('/fonts/inter-latin.woff2') format('woff2');
-            }
+            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
             .cf-portal-root {
                 min-height: 100vh;
@@ -2736,81 +2500,6 @@ function PortalStyles() {
                 background: linear-gradient(to right, #ffffff, #f8fbff);
             }
 
-            .cf-hero-cta-group {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px;
-            }
-
-            /* Free consultation card (Cal.com) */
-            .cf-consult-card {
-                border-color: #a7f3d0;
-                background: linear-gradient(to right, #ffffff, #f7fffb);
-            }
-
-            .cf-consult-team {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 10px 20px;
-                margin-top: 14px;
-            }
-
-            .cf-consult-person {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-
-            .cf-consult-avatar {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 40px;
-                height: 40px;
-                flex-shrink: 0;
-                overflow: hidden;
-                border-radius: 999px;
-                border: 1px solid #cbd5e1;
-                background: #f1f5f9;
-                color: #94a3b8;
-            }
-
-            .cf-consult-avatar img {
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                display: block;
-            }
-
-            .cf-consult-person-text {
-                display: flex;
-                flex-direction: column;
-                font-size: 12px;
-                line-height: 1.3;
-                color: #64748b;
-            }
-
-            .cf-consult-person-text strong {
-                font-size: 13px;
-                color: #0f172a;
-            }
-
-            .cf-consult-actions {
-                display: flex;
-                flex-direction: column;
-                align-items: flex-start;
-                gap: 6px;
-            }
-
-            .cf-consult-actions .cf-btn {
-                white-space: nowrap;
-            }
-
-            .cf-consult-note {
-                font-size: 12px;
-                color: #64748b;
-            }
-
             .cf-card-split {
                 display: flex;
                 flex-wrap: wrap;
@@ -3044,56 +2733,6 @@ function PortalStyles() {
                 margin-top: 2px;
             }
 
-            .cf-personal-code {
-                margin-top: 10px;
-            }
-
-            .cf-personal-code label {
-                display: block;
-                font-size: 11px;
-                font-weight: 600;
-                text-transform: uppercase;
-                letter-spacing: 0.04em;
-                color: #64748b;
-                margin-bottom: 4px;
-            }
-
-            .cf-personal-code .cf-input {
-                padding: 7px 10px;
-                font-size: 13px;
-                max-width: 260px;
-            }
-
-            .cf-veriff-hint {
-                margin-top: 10px;
-                font-size: 12px;
-                color: #b45309;
-            }
-
-            .cf-auth-code-field {
-                margin-top: 18px;
-            }
-
-            .cf-auth-code-field label {
-                display: block;
-                font-size: 12px;
-                font-weight: 600;
-                color: #334155;
-                margin-bottom: 6px;
-            }
-
-            .cf-auth-code-field .cf-input {
-                max-width: 220px;
-                text-transform: uppercase;
-                letter-spacing: 0.08em;
-            }
-
-            .cf-auth-code-hint {
-                margin-top: 6px;
-                font-size: 12px;
-                color: #64748b;
-            }
-
             .cf-review-grid {
                 margin-top: 18px;
                 display: grid;
@@ -3183,38 +2822,6 @@ function PortalStyles() {
                 }
                 .cf-two-col, .cf-review-grid {
                     grid-template-columns: 1fr;
-                }
-                .cf-consult-actions {
-                    align-items: stretch;
-                    width: 100%;
-                }
-                .cf-consult-actions .cf-btn {
-                    width: 100%;
-                }
-                .cf-consult-note {
-                    text-align: center;
-                }
-                /* Keep the navbar inside the viewport on phones */
-                .cf-nav-inner {
-                    gap: 10px;
-                    padding: 10px 16px;
-                }
-                .cf-brand {
-                    min-width: 0;
-                }
-                .cf-logo-box {
-                    width: 46px;
-                    height: 38px;
-                    flex-shrink: 0;
-                }
-                .cf-brand-text {
-                    font-size: 16px;
-                    white-space: nowrap;
-                    overflow: hidden;
-                    text-overflow: ellipsis;
-                }
-                .cf-nav-actions {
-                    flex-shrink: 0;
                 }
             }
         `}</style>
