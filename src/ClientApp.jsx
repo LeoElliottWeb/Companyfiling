@@ -61,7 +61,6 @@ function BrandLogo() {
     return (
         <a href="/info" className="cf-brand">
             <div className="cf-logo-box">
-                whatever
                 <svg viewBox="0 0 120 92" width="100%" height="100%" role="img" aria-label="companyfiling.online logo">
                     <defs>
                         <linearGradient id="cf-doc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
