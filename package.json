@@ -7,12 +7,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview",
-    "test:smoke": "node scripts/smoke-test.mjs",
-    "shots": "node scripts/shoot-landing.mjs && node scripts/shoot-portal.mjs"
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.119.2",
+    "@stripe/stripe-js": "^10.5.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@veriff/incontext-sdk": "^2.5.0",
     "chess.js": "^1.4.0",
     "clsx": "^2.1.1",
@@ -32,9 +31,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.5",
     "@vitejs/plugin-react": "^6.3.0",
-    "tailwindcss": "^4.3.5",
     "vite": "^8.3.8"
   },
   "repository": {
