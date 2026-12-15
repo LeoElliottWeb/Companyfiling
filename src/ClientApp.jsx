@@ -1,9 +1,13 @@
 ﻿import React, { useState, useEffect, useRef } from 'react';
-import { createVeriffFrame, MESSAGES } from '@veriff/incontext-sdk';
+import { loadStripe } from '@stripe/stripe-js';
 
 // Use the key directly or fallback to env variable if you set one up later
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_oGXmxWNXvypN8XyjM71sBA_b_DINXJo';
 const SUPABASE_URL = 'https://xptlootjhzsunvsqqkro.supabase.co';
+
+// Stripe.js publishable key (set VITE_STRIPE_PUBLISHABLE_KEY in your .env file)
+const STRIPE_PUBLISHABLE_KEY = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '';
+const stripePromise = STRIPE_PUBLISHABLE_KEY ? loadStripe(STRIPE_PUBLISHABLE_KEY) : null;
 
 // Uses the Vite proxy locally and your host rewrite (/api/ch) on the live site
 const CH_API_BASE = import.meta.env.VITE_CH_PROXY_URL || '/api/ch';
@@ -12,8 +16,8 @@ const CH_API_KEY = import.meta.env.VITE_CH_API_KEY || 'ca7f120b-6b10-43db-8043-d
 // Edge function endpoints
 const EMAIL_NOTIFY_URL =
     import.meta.env.VITE_EMAIL_NOTIFY_URL || `${SUPABASE_URL}/functions/v1/send-password-notification`;
-const VERIFF_SESSION_URL =
-    import.meta.env.VITE_VERIFF_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-veriff-session`;
+const STRIPE_IDENTITY_SESSION_URL =
+    import.meta.env.VITE_STRIPE_IDENTITY_SESSION_URL || `${SUPABASE_URL}/functions/v1/create-identity-session`;
 const STRIPE_CHECKOUT_URL =
     import.meta.env.VITE_STRIPE_CHECKOUT_URL || `${SUPABASE_URL}/functions/v1/create-stripe-checkout`;
 const FILE_CS01_URL =
@@ -47,12 +51,21 @@ function getUrlParams() {
     return { companyNumber, email, paymentStatus };
 }
 
-// Normalize Veriff DB status into UI status
-function mapDbVeriffStatus(dbStatus) {
+// Normalize Stripe Identity DB status into UI status
+function mapDbIdentityStatus(dbStatus) {
     const s = String(dbStatus || '').toLowerCase();
     if (s === 'approved' || s === 'verified') return 'verified';
-    if (s === 'submitted' || s === 'finished' || s === 'review') return 'submitted';
-    if (s === 'declined' || s === 'resubmission_requested' || s === 'expired' || s === 'abandoned') return 'declined';
+    if (s === 'processing' || s === 'submitted' || s === 'finished' || s === 'review') return 'submitted';
+    if (
+        s === 'requires_input' ||
+        s === 'canceled' ||
+        s === 'declined' ||
+        s === 'resubmission_requested' ||
+        s === 'expired' ||
+        s === 'abandoned'
+    ) {
+        return 'declined';
+    }
     return 'idle';
 }
 
@@ -151,10 +164,9 @@ export default function ClientApp() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
 
-    // Veriff director identity verification state (InContext SDK + DB synced)
-    const [veriffStatus, setVeriffStatus] = useState({});
-    const [veriffMessage, setVeriffMessage] = useState(null);
-    const veriffFrameRef = useRef(null);
+    // Stripe Identity director verification state (Stripe.js Modal + DB synced)
+    const [identityStatus, setIdentityStatus] = useState({});
+    const [identityMessage, setIdentityMessage] = useState(null);
 
     // Confirmation statement preparation & Companies House auto-filing state
     const [cs01Confirmed, setCs01Confirmed] = useState(false);
@@ -239,20 +251,10 @@ export default function ClientApp() {
     );
     const isPaid = paymentCompleted || Boolean(latestFiling?.amount_paid && Number(latestFiling.amount_paid) > 0);
     const isFiled = ['filed', 'completed', 'accepted'].includes(latestFilingStatus);
-    const anyVeriffVerified = Object.values(veriffStatus).some((s) => s === 'verified');
-    const anyVeriffSubmitted = Object.values(veriffStatus).some((s) => s === 'submitted');
+    const anyDirectorVerified = Object.values(identityStatus).some((s) => s === 'verified');
+    const anyDirectorSubmitted = Object.values(identityStatus).some((s) => s === 'submitted');
     const displayFee = serviceFee !== null && serviceFee !== undefined ? Number(serviceFee) : 75;
     const stepsVisible = showFilingSteps || alreadyApproved || isPaid || isFiled;
-
-    // Clean up any open Veriff frame on unmount
-    useEffect(() => {
-        return () => {
-            if (veriffFrameRef.current) {
-                veriffFrameRef.current.close();
-                veriffFrameRef.current = null;
-            }
-        };
-    }, []);
 
     // ─── Record payment into `transactions` table when returning from Stripe ───
     useEffect(() => {
@@ -388,7 +390,7 @@ export default function ClientApp() {
                 chOfficersRes,
                 historyRes,
                 chargeRes,
-                veriffRes,
+                verificationRes,
             ] = await Promise.all([
                 fetch(
                     `${SUPABASE_URL}/rest/v1/companies?company_number=eq.${encodeURIComponent(cleanNum)}&select=*&limit=1`,
@@ -462,16 +464,16 @@ export default function ClientApp() {
                 }
             }
 
-            if (veriffRes && veriffRes.ok) {
-                const veriffJson = await veriffRes.json();
-                if (Array.isArray(veriffJson)) {
+            if (verificationRes && verificationRes.ok) {
+                const verificationJson = await verificationRes.json();
+                if (Array.isArray(verificationJson)) {
                     const statusMap = {};
-                    veriffJson.forEach((row) => {
+                    verificationJson.forEach((row) => {
                         if (row.director_name && !statusMap[row.director_name]) {
-                            statusMap[row.director_name] = mapDbVeriffStatus(row.status);
+                            statusMap[row.director_name] = mapDbIdentityStatus(row.status);
                         }
                     });
-                    setVeriffStatus((prev) => ({ ...prev, ...statusMap }));
+                    setIdentityStatus((prev) => ({ ...prev, ...statusMap }));
                 }
             }
         } catch (err) {
@@ -614,7 +616,7 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Save Veriff verification status into `director_verifications` table ───
+    // ─── Save Stripe Identity verification status into `director_verifications` table ───
     const saveDirectorVerificationStatus = async ({ sessionId, companyNumber, directorName, status }) => {
         if (!sessionId || !companyNumber || !directorName) return;
 
@@ -646,8 +648,8 @@ export default function ClientApp() {
         }
     };
 
-    // ─── Open Veriff Identity Verification Directly Inside the Website (InContext SDK) ───
-    const handleStartVeriffVerification = async (director) => {
+    // ─── Open Stripe Identity Verification Modal Directly Inside the Website ───
+    const handleStartIdentityVerification = async (director) => {
         if (!director?.name || !displayCompanyNumber) return;
 
         const targetEmail = companyRecord?.email || clientSession?.email || '';
@@ -655,11 +657,20 @@ export default function ClientApp() {
         const firstName = nameParts[0] || director.name;
         const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : director.name;
 
-        setVeriffMessage(null);
-        setVeriffStatus((prev) => ({ ...prev, [director.name]: 'loading' }));
+        setIdentityMessage(null);
+        setIdentityStatus((prev) => ({ ...prev, [director.name]: 'loading' }));
 
         try {
-            const res = await fetch(VERIFF_SESSION_URL, {
+            if (!stripePromise) {
+                throw new Error('Stripe publishable key (VITE_STRIPE_PUBLISHABLE_KEY) is not configured.');
+            }
+
+            const stripe = await stripePromise;
+            if (!stripe) {
+                throw new Error('Stripe.js failed to load. Please refresh and try again.');
+            }
+
+            const res = await fetch(STRIPE_IDENTITY_SESSION_URL, {
                 method: 'POST',
                 headers: supabaseHeaders,
                 body: JSON.stringify({
@@ -669,73 +680,55 @@ export default function ClientApp() {
                     first_name: firstName,
                     last_name: lastName,
                     email: targetEmail,
-                    callback_url: window.location.href,
                 }),
             });
 
             if (!res.ok) {
                 const errText = await res.text();
-                throw new Error(`Veriff session error (${res.status}): ${errText}`);
+                throw new Error(`Stripe Identity session error (${res.status}): ${errText}`);
             }
 
             const data = await res.json();
-            const verificationUrl = data?.url || data?.verification?.url;
-            const sessionId = data?.sessionId || data?.verification?.id || null;
+            const clientSecret = data?.clientSecret || data?.client_secret;
+            const sessionId = data?.sessionId || data?.id || null;
 
-            if (!verificationUrl) {
-                throw new Error('Veriff verification URL was not returned by the server.');
+            if (!clientSecret) {
+                throw new Error('Stripe Identity clientSecret was not returned by the server.');
             }
 
-            if (veriffFrameRef.current) {
-                veriffFrameRef.current.close();
-                veriffFrameRef.current = null;
+            setIdentityStatus((prev) => ({ ...prev, [director.name]: 'in_progress' }));
+
+            const { error: stripeError } = await stripe.verifyIdentity(clientSecret);
+
+            if (stripeError) {
+                setIdentityStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
+                if (stripeError.code !== 'session_cancelled') {
+                    setIdentityMessage({
+                        type: 'error',
+                        text: stripeError.message || 'Identity verification could not be completed.',
+                    });
+                }
+                return;
             }
 
-            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'in_progress' }));
+            setIdentityStatus((prev) => ({ ...prev, [director.name]: 'submitted' }));
+            setIdentityMessage({
+                type: 'success',
+                text: `Identity verification submitted for ${director.name} via Stripe Identity. Status saved and awaiting final verification.`,
+            });
 
-            veriffFrameRef.current = createVeriffFrame({
-                url: verificationUrl,
-                onEvent: (msg) => {
-                    switch (msg) {
-                        case MESSAGES.STARTED:
-                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'in_progress' }));
-                            break;
-                        case MESSAGES.SUBMITTED:
-                        case MESSAGES.FINISHED:
-                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'submitted' }));
-                            setVeriffMessage({
-                                type: 'success',
-                                text: `Identity verification submitted for ${director.name} via Veriff. Status saved and awaiting final Veriff approval.`,
-                            });
-                            saveDirectorVerificationStatus({
-                                sessionId,
-                                companyNumber: displayCompanyNumber,
-                                directorName: director.name,
-                                status: 'submitted',
-                            });
-                            if (veriffFrameRef.current) {
-                                veriffFrameRef.current.close();
-                                veriffFrameRef.current = null;
-                            }
-                            break;
-                        case MESSAGES.CANCELED:
-                            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
-                            if (veriffFrameRef.current) {
-                                veriffFrameRef.current.close();
-                                veriffFrameRef.current = null;
-                            }
-                            break;
-                        default:
-                            break;
-                    }
-                },
+            await saveDirectorVerificationStatus({
+                sessionId,
+                companyNumber: displayCompanyNumber,
+                directorName: director.name,
+                status: 'submitted',
             });
         } catch (err) {
-            console.error('[Veriff Verification Error]', err);
-            setVeriffStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
-            setVeriffMessage({
+            console.error('[Stripe Identity Verification Error]', err);
+            setIdentityStatus((prev) => ({ ...prev, [director.name]: 'idle' }));
+            setIdentityMessage({
                 type: 'error',
-                text: err.message || 'Could not start Veriff verification. Please try again.',
+                text: err.message || 'Could not start identity verification. Please try again.',
             });
         }
     };
@@ -776,7 +769,7 @@ export default function ClientApp() {
                     directors: directors.map((d) => ({
                         name: d.name,
                         role: d.role,
-                        verification_status: veriffStatus[d.name] || 'idle',
+                        verification_status: identityStatus[d.name] || 'idle',
                     })),
                     amount_paid: displayFee,
                 }),
@@ -1458,9 +1451,9 @@ export default function ClientApp() {
                         {paymentMessage.text}
                     </div>
                 )}
-                {veriffMessage && (
-                    <div className={`cf-banner ${veriffMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
-                        {veriffMessage.text}
+                {identityMessage && (
+                    <div className={`cf-banner ${identityMessage.type === 'success' ? 'cf-banner-success' : 'cf-banner-error'}`}>
+                        {identityMessage.text}
                     </div>
                 )}
 
@@ -1644,7 +1637,7 @@ export default function ClientApp() {
                                     ) : (
                                         <ul className="cf-officer-list">
                                             {directors.map((dir) => {
-                                                const st = veriffStatus[dir.name] || 'idle';
+                                                const st = identityStatus[dir.name] || 'idle';
                                                 return (
                                                     <li key={dir.name} className="cf-officer-item">
                                                         <div>
@@ -1653,10 +1646,10 @@ export default function ClientApp() {
                                                         </div>
                                                         <span
                                                             className={`cf-status-chip ${st === 'verified'
-                                                                    ? 'cf-status-green'
-                                                                    : st === 'submitted'
-                                                                        ? 'cf-status-blue'
-                                                                        : 'cf-status-neutral'
+                                                                ? 'cf-status-green'
+                                                                : st === 'submitted'
+                                                                    ? 'cf-status-blue'
+                                                                    : 'cf-status-neutral'
                                                                 }`}
                                                         >
                                                             {st === 'verified'
@@ -1716,22 +1709,22 @@ export default function ClientApp() {
                             </div>
                         </div>
 
-                        {/* Step 2: Director Identity Verification (Veriff) */}
+                        {/* Step 2: Director Identity Verification (Stripe Identity) */}
                         <div className="cf-card">
                             <div className="cf-step-header">
                                 <div className="cf-step-title-group">
-                                    <span className={`cf-step-badge ${anyVeriffVerified ? 'done' : ''}`}>2</span>
+                                    <span className={`cf-step-badge ${anyDirectorVerified ? 'done' : ''}`}>2</span>
                                     <div>
-                                        <h3 className="cf-card-title">Director Identity Verification (Veriff)</h3>
+                                        <h3 className="cf-card-title">Director Identity Verification (Stripe Identity)</h3>
                                         <p className="cf-card-desc">
                                             Complete quick UK Companies House ECCTA identity verification directly in-browser.
                                         </p>
                                     </div>
                                 </div>
                                 <div>
-                                    {anyVeriffVerified ? (
+                                    {anyDirectorVerified ? (
                                         <span className="cf-status-chip cf-status-green">✓ Identity Verified</span>
-                                    ) : anyVeriffSubmitted ? (
+                                    ) : anyDirectorSubmitted ? (
                                         <span className="cf-status-chip cf-status-blue">Submitted (Awaiting Review)</span>
                                     ) : (
                                         <span className="cf-status-chip cf-status-neutral">Pending</span>
@@ -1742,7 +1735,7 @@ export default function ClientApp() {
                             {directors.length > 0 && (
                                 <div className="cf-veriff-list">
                                     {directors.map((dir) => {
-                                        const st = veriffStatus[dir.name] || 'idle';
+                                        const st = identityStatus[dir.name] || 'idle';
                                         return (
                                             <div key={dir.name} className="cf-veriff-row">
                                                 <div>
@@ -1759,12 +1752,12 @@ export default function ClientApp() {
                                                     ) : (
                                                         <button
                                                             type="button"
-                                                            onClick={() => handleStartVeriffVerification(dir)}
+                                                            onClick={() => handleStartIdentityVerification(dir)}
                                                             disabled={st === 'loading' || st === 'in_progress'}
                                                             className="cf-btn cf-btn-blue-soft"
                                                         >
                                                             {st === 'loading'
-                                                                ? 'Launching Veriff…'
+                                                                ? 'Launching Stripe…'
                                                                 : st === 'in_progress'
                                                                     ? 'Verification Open…'
                                                                     : 'Verify Identity →'}
@@ -1844,7 +1837,7 @@ export default function ClientApp() {
                 )}
 
                 {/* ============================================================= */}
-                {/* VIEW 3: DIRECTORS & VERIFF VERIFICATION                       */}
+                {/* VIEW 3: DIRECTORS & STRIPE IDENTITY VERIFICATION              */}
                 {/* ============================================================= */}
                 {view === 'directors' && (
                     <div className="cf-card">
@@ -1876,7 +1869,7 @@ export default function ClientApp() {
                                     </thead>
                                     <tbody>
                                         {directors.map((dir) => {
-                                            const st = veriffStatus[dir.name] || 'idle';
+                                            const st = identityStatus[dir.name] || 'idle';
                                             return (
                                                 <tr key={dir.name}>
                                                     <td><strong>{dir.name}</strong></td>
@@ -1886,10 +1879,10 @@ export default function ClientApp() {
                                                     <td>
                                                         <span
                                                             className={`cf-status-chip ${st === 'verified'
-                                                                    ? 'cf-status-green'
-                                                                    : st === 'submitted'
-                                                                        ? 'cf-status-blue'
-                                                                        : 'cf-status-neutral'
+                                                                ? 'cf-status-green'
+                                                                : st === 'submitted'
+                                                                    ? 'cf-status-blue'
+                                                                    : 'cf-status-neutral'
                                                                 }`}
                                                         >
                                                             {st === 'verified'
@@ -1905,11 +1898,11 @@ export default function ClientApp() {
                                                         ) : (
                                                             <button
                                                                 type="button"
-                                                                onClick={() => handleStartVeriffVerification(dir)}
+                                                                onClick={() => handleStartIdentityVerification(dir)}
                                                                 disabled={st === 'loading' || st === 'in_progress'}
                                                                 className="cf-btn cf-btn-blue-soft"
                                                             >
-                                                                {st === 'loading' ? 'Starting…' : 'Verify with Veriff'}
+                                                                {st === 'loading' ? 'Starting…' : 'Verify Identity'}
                                                             </button>
                                                         )}
                                                     </td>
