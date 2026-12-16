@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import dns from 'node:dns';
 import scrapeHandler from './api/scrape-email.js';
 
@@ -14,6 +15,7 @@ export default defineConfig(({ mode }) => {
     return {
         plugins: [
             react(),
+            tailwindcss(),
             {
                 name: 'local-api-middleware',
                 configureServer(server) {
