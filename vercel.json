@@ -1,19 +1,106 @@
 {
   "redirects": [
     {
-      "source": "/Info",
-      "destination": "/info",
-      "permanent": true
+      "source": "/:path*",
+      "has": [{ "type": "host", "value": "companyfiling.online" }],
+      "destination": "https://www.companyfiling.online/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/info",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/index.html",
+      "destination": "/",
+      "statusCode": 301
+    },
+    {
+      "source": "/info/:path*",
+      "destination": "/:path*",
+      "statusCode": 301
+    },
+    {
+      "source": "/ClientApp.jsx",
+      "destination": "/client",
+      "statusCode": 301
+    },
+    {
+      "source": "/refunds.html",
+      "destination": "/refund",
+      "statusCode": 301
     }
   ],
   "rewrites": [
     {
-      "source": "/info",
-      "destination": "/info/index.html"
+      "source": "/api/ch/:path*",
+      "destination": "https://api.company-information.service.gov.uk/:path*"
     },
     {
-      "source": "/((?!api|info).*)",
-      "destination": "/index.html"
+      "source": "/privacy",
+      "destination": "/privacy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms.html"
+    },
+    {
+      "source": "/refund",
+      "destination": "/refund.html"
+    },
+    {
+      "source": "/cookies",
+      "destination": "/cookies.html"
+    },
+    {
+      "source": "/complaints",
+      "destination": "/complaints.html"
+    },
+    {
+      "source": "/contact",
+      "destination": "/contact.html"
+    },
+    {
+      "source": "/client",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/client/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/start",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/start/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/admin",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/scraper",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/scraper/:path*",
+      "destination": "/client.html"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/client.html"
     }
   ],
   "headers": [
@@ -21,8 +108,28 @@
       "source": "/(.*)",
       "headers": [
         {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(self)"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network https://cdn.tailwindcss.com; worker-src 'self' blob:; frame-src 'self' https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network; connect-src 'self' https://*.stripe.com https://*.stripe.network https://*.supabase.co https://api.company-information.service.gov.uk; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:;"
+          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network https://cdn.tailwindcss.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network https://*.veriff.me https://*.veriff.com https://api.company-information.service.gov.uk; frame-src 'self' https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network https://*.veriff.me https://*.veriff.com; media-src 'self'; manifest-src 'self'; upgrade-insecure-requests"
         }
       ]
     }
