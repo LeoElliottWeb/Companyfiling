@@ -22,7 +22,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' https://app.cal.com https://cal.com https://js.stripe.com https://cdn.tailwindcss.com; frame-src 'self' https://app.cal.com https://cal.com https://js.stripe.com https://hooks.stripe.com https://verify.stripe.com; connect-src 'self' https://api.stripe.com https://*.supabase.co https://api.company-information.service.gov.uk; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:;"
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network https://cdn.tailwindcss.com; worker-src 'self' blob:; frame-src 'self' https://app.cal.com https://cal.com https://*.stripe.com https://*.stripe.network; connect-src 'self' https://*.stripe.com https://*.stripe.network https://*.supabase.co https://api.company-information.service.gov.uk; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:;"
         }
       ]
     }
